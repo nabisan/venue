@@ -1,0 +1,152 @@
+use std::fmt;
+
+use bin_prot::BinIo;
+use fixed::Fixed;
+use time_ns::Time;
+
+use crate::id::{ClientOrderId, InstrumentId, Symbol};
+
+pub type Px = Fixed<9>;
+pub type Qty = Fixed<9>;
+pub type Amount = Fixed<9>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, BinIo)]
+pub enum Side {
+    Buy,
+    Sell,
+}
+
+impl fmt::Display for Side {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Side::Buy => "buy",
+            Side::Sell => "sell",
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BinIo)]
+pub enum OrderKind {
+    Limit(Px),
+    Market,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BinIo)]
+pub enum Tif {
+    Gtc,
+    Ioc,
+    Fok,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BinIo)]
+pub struct Order {
+    pub coid: ClientOrderId,
+    pub instrument: InstrumentId,
+    pub side: Side,
+    pub qty: Qty,
+    pub kind: OrderKind,
+    pub tif: Tif,
+    pub post_only: bool,
+    pub reduce_only: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BinIo)]
+pub enum Liquidity {
+    Maker,
+    Taker,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Right {
+    Call,
+    Put,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstrumentKind {
+    Spot,
+    Future,
+    Perp,
+    Option { strike: Px, right: Right },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Instrument {
+    pub id: InstrumentId,
+    pub kind: InstrumentKind,
+    pub tick: Px,
+    pub lot: Qty,
+    pub min_qty: Qty,
+    pub multiplier: Amount,
+    pub base: Symbol,
+    pub quote: Symbol,
+    pub settle: Symbol,
+    pub inverse: bool,
+    pub expiry: Option<Time>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, BinIo)]
+pub enum Stream {
+    Quotes,
+    Trades,
+    Book { depth: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, BinIo)]
+pub struct SubKey {
+    pub instrument: InstrumentId,
+    pub stream: Stream,
+}
+
+// Amend qty is the new total, filled part included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BinIo)]
+pub enum Command {
+    Submit(Order),
+    Amend {
+        coid: ClientOrderId,
+        px: Option<Px>,
+        qty: Option<Qty>,
+    },
+    Cancel {
+        coid: ClientOrderId,
+    },
+    CancelAll {
+        instrument: Option<InstrumentId>,
+    },
+    Subscribe(SubKey),
+    Unsubscribe(SubKey),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kinds {
+    pub market: bool,
+    pub ioc: bool,
+    pub fok: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Flags {
+    pub post_only: bool,
+    pub reduce_only: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Amend {
+    InPlace,
+    No,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Address {
+    VenueIdOnly,
+    ClientId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caps {
+    pub kinds: Kinds,
+    pub flags: Flags,
+    pub amend: Amend,
+    pub address: Address,
+    pub cancel_all: bool,
+}

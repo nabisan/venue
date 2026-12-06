@@ -1,0 +1,48 @@
+#+OPTIONS: ^:nil
+
+venue: the common model for trading venues and the contract every adapter
+implements. An adapter is a pure state machine: commands, frames, link changes
+and ticks in; frames to send, events and a deadline out. It owns no socket and
+reads no clock. shell::run does the I/O over persistent_connection and taps
+every input as an InputRef, so a recorded session replays to identical frames
+and events.
+
+Order rules live in one place, orders::Orders. Adapters translate wire
+messages into Facts; the table decides Accepted, Rejected, Unknown, Filled,
+Amended, Canceled and Expired, dedups fills by exec id, accepts late fills,
+synthesizes Accepted when a fill beats the ack, turns unanswered orders
+Unknown and settles them only on venue evidence. Reconcile adopts our orders
+after a restart by label ("<tag>.<coid>"), reports foreign orders and fill
+gaps, and never invents fills. Requests the venue cannot take are Denied
+before the wire. Price and quantity are Fixed<9>; more decimals is a fault.
+
+Architectures: x86_64, arm64.
+
+#+begin_src rust
+impl Adapter for Deribit {
+    fn caps(&self) -> Caps { CAPS }
+    fn command(&mut self, now: Time, cmd: Command, out: &mut Out) { .. }
+    fn frame(&mut self, now: Time, f: Frame<'_>, out: &mut Out) { .. }
+    fn link(&mut self, now: Time, link: &Link, out: &mut Out) { .. }
+    fn tick(&mut self, now: Time, out: &mut Out) { .. }
+    fn deadline(&self) -> Option<Time> { .. }
+}
+
+let adapter = shell::run(h, Deribit::new(..), connect, Span::seconds(1),
+                         commands, events, |i| journal.write(i)).await;
+#+end_src
+
+Feature suite adds mock::Exchange, a venue in common terms with fault knobs
+(nack, silent, lost, venue cancel, expiry, silent close, late and duplicate
+fills, overfill, cancel on disconnect, book gaps, a mute link), and
+suite::run_all, which drives an adapter through 25 scenarios on virtual time
+via a per-adapter Sim that speaks the venue's wire. Each scenario must match
+its transcript, run twice identically, keep the order invariants after every
+step, and replay from its journal. tests/line is a reference adapter over a
+small text protocol.
+
+#+begin_src sh
+make check
+#+end_src
+
+MIT, see LICENSE.
