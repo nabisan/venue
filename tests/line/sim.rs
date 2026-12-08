@@ -156,6 +156,21 @@ impl Sim for LineSim {
                     write!(b, "canceledall {req} {n}").expect("String write");
                 });
             }
+            ["account", req] => {
+                for p in ex.positions() {
+                    out.text(|b| {
+                        write!(b, "apos {req} {} {} {}", p.instrument, p.qty, p.avg_px)
+                            .expect("String write");
+                    });
+                }
+                for f in ex.funds() {
+                    out.text(|b| {
+                        write!(b, "afunds {req} {} {} {}", f.asset, f.cash, f.unsettled)
+                            .expect("String write");
+                    });
+                }
+                out.text(|b| write!(b, "accounted {req}").expect("String write"));
+            }
             ["sync", req] => {
                 let req: u64 = req.parse().expect("req");
                 for o in ex.open() {

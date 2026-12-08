@@ -10,6 +10,14 @@
   Variation position in one asset priced), `Delivery` (price in the
   instrument's own unit) and `Transfer`, each with a venue id so a
   re-read is idempotent.
+- `Command::Snapshot` answered by one `Report::Snapshot { id, ts,
+  positions, balances }`: every non-zero `Pos { instrument, qty, avg_px }`
+  and every `Funds { asset, cash, unsettled }` of the account, read
+  together. Only while ready; a link drop discards it. Ids increase for
+  the life of the adapter. `Report::Position` and `Report::Balance` are
+  removed. The `InputRef` shape digest changes.
+- Suite: `Step::Funds`, account state in `mock::Exchange`, and the
+  snapshot scenarios.
 
 ## Release v0.1.0
 

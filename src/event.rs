@@ -210,16 +210,29 @@ pub enum Report {
         venue: Qty,
         ours: Qty,
     },
-    Position {
-        instrument: InstrumentId,
-        qty: Qty,
-        avg_px: Px,
-    },
-    Balance {
-        asset: Symbol,
-        total: Amount,
-        free: Amount,
-    },
+    Snapshot(Snapshot),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub id: u64,
+    pub ts: Ts,
+    pub positions: Vec<Pos>,
+    pub balances: Vec<Funds>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pos {
+    pub instrument: InstrumentId,
+    pub qty: Qty,
+    pub avg_px: Px,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Funds {
+    pub asset: Symbol,
+    pub cash: Amount,
+    pub unsettled: Amount,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

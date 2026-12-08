@@ -18,8 +18,8 @@ pub mod suite;
 
 pub use adapter::{Adapter, Frame, Frames, InputRef, Link, Out, replay};
 pub use event::{
-    AccountEvent, Deny, Event, Fault, Fill, Level, MarketEvent, Open, OrderEvent, Reject, Report,
-    SessionEvent, Ts, Why,
+    AccountEvent, Deny, Event, Fault, Fill, Funds, Level, MarketEvent, Open, OrderEvent, Pos,
+    Reject, Report, SessionEvent, Snapshot, Ts, Why,
 };
 pub use id::{
     ClientOrderId, ExecId, InstrumentId, Symbol, Tag, Text, TradeId, VenueId, VenueOrderId,

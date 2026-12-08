@@ -8,7 +8,8 @@ use time_ns::{Span, Time};
 use crate::adapter::{Adapter, Frame, Frames, InputRef, Link, Out};
 use crate::budget::Budget;
 use crate::event::{
-    AccountEvent, Deny, Event, Level, MarketEvent, OrderEvent, Reject, Report, SessionEvent, Why,
+    AccountEvent, Deny, Event, Funds, Level, MarketEvent, OrderEvent, Reject, Report, SessionEvent,
+    Why,
 };
 use crate::id::{ClientOrderId, ExecId, InstrumentId, Symbol, Tag, Text, VenueId};
 use crate::mock::{Exchange, Note, Plan, Target};
@@ -129,6 +130,7 @@ pub enum Step {
     Quote(&'static str, &'static str),
     Bad(Bad),
     Advance(i64),
+    Funds(&'static str, &'static str, &'static str),
 }
 
 #[derive(Debug)]
@@ -533,12 +535,53 @@ fn market() -> Vec<Scenario> {
     ]
 }
 
+const SNAPSHOT: Step = Step::Cmd(Command::Snapshot);
+
+fn snapshots() -> Vec<Scenario> {
+    use Step::{Connect, Disconnect, Fill, Funds, Mute, Restart};
+    vec![
+        sc(
+            "snapshot",
+            any,
+            vec![
+                Connect,
+                SNAPSHOT,
+                Funds("BTC", "1.5", "0.002"),
+                Funds("USDC", "250", "0"),
+                buy(1, "100", "20"),
+                Fill(1, "100", "10"),
+                Fill(1, "101", "10"),
+                SNAPSHOT,
+                sell(2, "102", "30"),
+                Fill(2, "102", "10"),
+                SNAPSHOT,
+                Fill(2, "102", "20"),
+                SNAPSHOT,
+            ],
+        ),
+        sc(
+            "snapshot needs ready",
+            any,
+            vec![
+                SNAPSHOT, Connect, SNAPSHOT, Disconnect, SNAPSHOT, Connect, SNAPSHOT, Restart,
+                Connect, SNAPSHOT,
+            ],
+        ),
+        sc(
+            "snapshot lost with the link",
+            any,
+            vec![Connect, Mute, SNAPSHOT, Disconnect, Connect, SNAPSHOT],
+        ),
+    ]
+}
+
 pub fn scenarios() -> Vec<Scenario> {
     let mut v = fills();
     v.extend(modifies());
     v.extend(checks());
     v.extend(sessions());
     v.extend(market());
+    v.extend(snapshots());
     v
 }
 
@@ -573,6 +616,7 @@ impl fmt::Display for Step {
             Step::Quote(b, a) => write!(f, "venue quote {b} / {a}"),
             Step::Bad(b) => write!(f, "venue sends {b:?}"),
             Step::Advance(ms) => write!(f, "advance {ms}ms"),
+            Step::Funds(a, c, u) => write!(f, "venue funds {a} cash {c} unsettled {u}"),
         }
     }
 }
@@ -636,6 +680,7 @@ impl fmt::Display for Cmd<'_> {
             Command::Unsubscribe(k) => {
                 write!(f, "unsubscribe {} {}", k.instrument, stream(k.stream))
             }
+            Command::Snapshot => f.write_str("snapshot"),
         }
     }
 }
@@ -851,13 +896,21 @@ impl Names {
             Report::FillGap { coid, venue, ours } => {
                 format!("fill-gap {coid} venue {} ours {}", num(*venue), num(*ours))
             }
-            Report::Position {
-                instrument,
-                qty,
-                avg_px,
-            } => format!("position {instrument} {} @ {}", num(*qty), num(*avg_px)),
-            Report::Balance { asset, total, free } => {
-                format!("balance {asset} {} free {}", num(*total), num(*free))
+            Report::Snapshot(x) => {
+                let mut s = format!("snapshot {}", x.id);
+                for p in &x.positions {
+                    let _ = write!(s, " {} {} @ {}", p.instrument, num(p.qty), num(p.avg_px));
+                }
+                for b in &x.balances {
+                    let _ = write!(
+                        s,
+                        " {} cash {} unsettled {}",
+                        b.asset,
+                        num(b.cash),
+                        num(b.unsettled)
+                    );
+                }
+                s
             }
         }
     }
@@ -882,6 +935,7 @@ struct Track {
 struct Check {
     orders: BTreeMap<ClientOrderId, Track>,
     execs: BTreeSet<ExecId>,
+    snapshot: Option<u64>,
 }
 
 impl Check {
@@ -910,6 +964,13 @@ impl Check {
                         filled: o.filled,
                     },
                 );
+                Ok(())
+            }
+            Event::Report(Report::Snapshot(x)) => {
+                if self.snapshot.is_some_and(|l| x.id <= l) {
+                    return Err(format!("snapshot id {} after {:?}", x.id, self.snapshot));
+                }
+                self.snapshot = Some(x.id);
                 Ok(())
             }
             _ => Ok(()),
@@ -1142,6 +1203,7 @@ impl<'f, F: Fixture> Run<'f, F> {
                 self.ex.disconnect();
                 self.adapter = self.f.adapter(&s, self.ex.instruments());
                 self.sim = self.f.sim(&s);
+                self.check.snapshot = None;
             }
             Step::Mute => self.muted = true,
             Step::Cmd(c) => {
@@ -1199,6 +1261,11 @@ impl<'f, F: Fixture> Run<'f, F> {
                 }
             }
             Step::Advance(ms) => self.advance(*ms),
+            Step::Funds(a, c, u) => self.ex.set_funds(Funds {
+                asset: sym(a),
+                cash: Fixed::lit(c),
+                unsettled: Fixed::lit(u),
+            }),
         }
         self.pump();
     }
@@ -1725,6 +1792,84 @@ const EXPECT: &[(&str, &str)] = &[
 > venue trade 1 @ 100
 > venue quote 99.5 / 100
   quote BTC-PERP 99.5x10 / 100x10
+",
+    ),
+    (
+        "snapshot",
+        "\
+> connect
+  up
+  syncing
+  ready
+> snapshot
+  snapshot 1
+> venue funds BTC cash 1.5 unsettled 0.002
+> venue funds USDC cash 250 unsettled 0
+> submit c1 buy BTC-PERP 20 @ 100
+  accepted c1 v1
+> venue fills c1 10 @ 100
+  filled c1 x1 10 @ 100 leaves 10 Maker
+> venue fills c1 10 @ 101
+  filled c1 x2 10 @ 101 leaves 0 Maker
+> snapshot
+  snapshot 2 BTC-PERP 20 @ 100.5 BTC cash 1.5 unsettled 0.002 USDC cash 250 unsettled 0
+> submit c2 sell BTC-PERP 30 @ 102
+  accepted c2 v2
+> venue fills c2 10 @ 102
+  filled c2 x3 10 @ 102 leaves 20 Maker
+> snapshot
+  snapshot 3 BTC-PERP 10 @ 100.5 BTC cash 1.5 unsettled 0.002 USDC cash 250 unsettled 0
+> venue fills c2 20 @ 102
+  filled c2 x4 20 @ 102 leaves 0 Maker
+> snapshot
+  snapshot 4 BTC-PERP -10 @ 102 BTC cash 1.5 unsettled 0.002 USDC cash 250 unsettled 0
+",
+    ),
+    (
+        "snapshot needs ready",
+        "\
+> snapshot
+> connect
+  up
+  syncing
+  ready
+> snapshot
+  snapshot 1
+> disconnect
+  down link
+> snapshot
+> connect
+  up
+  syncing
+  ready
+> snapshot
+  snapshot 2
+> restart
+> connect
+  up
+  syncing
+  ready
+> snapshot
+  snapshot 1
+",
+    ),
+    (
+        "snapshot lost with the link",
+        "\
+> connect
+  up
+  syncing
+  ready
+> venue goes silent
+> snapshot
+> disconnect
+  down link
+> connect
+  up
+  syncing
+  ready
+> snapshot
+  snapshot 1
 ",
     ),
 ];

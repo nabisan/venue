@@ -16,6 +16,11 @@ after a restart by label ("<tag>.<coid>"), reports foreign orders and fill
 gaps, and never invents fills. Requests the venue cannot take are Denied
 before the wire. Price and quantity are Fixed<9>; more decimals is a fault.
 
+Command::Snapshot reads the account whole: every position and every asset's
+settled cash and unsettled P&L, in one Report::Snapshot. It is answered only
+while ready, dropped with the link, and numbered upward for the life of the
+adapter.
+
 Architectures: x86_64, arm64.
 
 #+begin_src rust

@@ -137,6 +137,7 @@ pub enum Command {
     },
     Subscribe(SubKey),
     Unsubscribe(SubKey),
+    Snapshot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

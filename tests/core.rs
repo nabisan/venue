@@ -208,6 +208,10 @@ fn input_round_trip() {
             at: T0,
             cmd: Command::Submit(order(7, "10")),
         },
+        InputRef::Command {
+            at: T0,
+            cmd: Command::Snapshot,
+        },
         InputRef::Frame {
             at: ms(1),
             frame: Frame::Text("{\"id\":1}"),
@@ -234,7 +238,7 @@ fn input_round_trip() {
     }
     assert_eq!(
         bin_prot::digest::<InputRef<'_>>().to_string(),
-        "24abd223ab46204255d0c39bbebe97d2"
+        "52efaff6c10d4389dc3fde8eb60276ca"
     );
 }
 

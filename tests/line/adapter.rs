@@ -11,8 +11,9 @@ use venue::session::{Phase, Session};
 use venue::suite::{Settings, VENUE};
 use venue::{
     Adapter, Address, Amend, Caps, ClientOrderId, Command, Event, ExecId, Fault, Fill, Flags,
-    Frame, Instrument, InstrumentId, Kinds, Level, Link, Liquidity, MarketEvent, Open, OrderKind,
-    Out, Side, Stream, SubKey, Symbol, Tag, Tif, TradeId, Ts, VenueOrderId, Why,
+    Frame, Funds, Instrument, InstrumentId, Kinds, Level, Link, Liquidity, MarketEvent, Open,
+    OrderKind, Out, Pos, Report, Side, Snapshot, Stream, SubKey, Symbol, Tag, Tif, TradeId, Ts,
+    VenueOrderId, Why,
 };
 
 pub(crate) const CAPS: Caps = Caps {
@@ -37,6 +38,7 @@ enum Pending {
     Cancel(ClientOrderId),
     CancelAll,
     Sync,
+    Snapshot,
 }
 
 #[derive(Debug)]
@@ -52,6 +54,9 @@ pub(crate) struct Line {
     opens: Vec<Open>,
     fills: Vec<(Option<ClientOrderId>, Fill)>,
     label: String,
+    snapshot: u64,
+    held: Vec<Pos>,
+    funds: Vec<Funds>,
 }
 
 #[derive(Debug)]
@@ -106,6 +111,10 @@ impl<'a> Words<'a> {
             "s" => Ok(Side::Sell),
             _ => bad(),
         }
+    }
+
+    fn symbol(&mut self) -> Result<Symbol, Bad> {
+        Symbol::new(self.word()?).ok_or(Bad(Fault::Unparseable))
     }
 
     fn instrument(&mut self) -> Result<InstrumentId, Bad> {
@@ -168,6 +177,9 @@ impl Line {
             opens: Vec::new(),
             fills: Vec::new(),
             label: String::new(),
+            snapshot: 0,
+            held: Vec::new(),
+            funds: Vec::new(),
         }
     }
 
@@ -298,6 +310,35 @@ impl Line {
                 let f = self.fill(now, &mut w)?;
                 self.fills.push(f);
             }
+            "apos" => {
+                w.u64()?;
+                self.held.push(Pos {
+                    instrument: w.instrument()?,
+                    qty: w.fixed()?,
+                    avg_px: w.fixed()?,
+                });
+            }
+            "afunds" => {
+                w.u64()?;
+                self.funds.push(Funds {
+                    asset: w.symbol()?,
+                    cash: w.fixed()?,
+                    unsettled: w.fixed()?,
+                });
+            }
+            "accounted" => {
+                let positions = std::mem::take(&mut self.held);
+                let balances = std::mem::take(&mut self.funds);
+                if let Some(Pending::Snapshot) = self.pending.remove(&w.u64()?) {
+                    self.snapshot += 1;
+                    out.emit(Event::Report(Report::Snapshot(Snapshot {
+                        id: self.snapshot,
+                        ts: Ts::local(now),
+                        positions,
+                        balances,
+                    })));
+                }
+            }
             "synced" => {
                 if let Some(Pending::Sync) = self.pending.remove(&w.u64()?) {
                     let opens = std::mem::take(&mut self.opens);
@@ -349,7 +390,7 @@ impl Line {
                     },
                     Some(Pending::Amend(coid)) => Fact::AmendNack { coid, code, text },
                     Some(Pending::Cancel(coid)) => Fact::CancelNack { coid, code, text },
-                    Some(Pending::CancelAll) | None => return Ok(()),
+                    Some(Pending::CancelAll | Pending::Snapshot) | None => return Ok(()),
                     Some(Pending::Sync) => return Err(Bad(Fault::Protocol("sync refused"))),
                 };
                 self.orders.apply(fact, now, out);
@@ -619,6 +660,14 @@ impl Adapter for Line {
                     self.subscribe(k, out);
                 }
             }
+            Command::Snapshot => {
+                if !self.session.ready() {
+                    return;
+                }
+                let r = self.request(Pending::Snapshot);
+                out.frames
+                    .text(|b| write!(b, "account {r}").expect("String write"));
+            }
             Command::Unsubscribe(k) => {
                 let live = matches!(self.session.phase(), Phase::Syncing | Phase::Ready);
                 self.books.remove(&k);
@@ -657,6 +706,8 @@ impl Adapter for Line {
                 self.session.down(now, why, out);
                 self.pending.clear();
                 self.books.clear();
+                self.held.clear();
+                self.funds.clear();
             }
         }
     }

@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, VecDeque};
 
-use crate::event::Level;
-use crate::id::{ExecId, InstrumentId, TradeId, VenueOrderId};
+use fixed::Rounding;
+
+use crate::event::{Funds, Level, Pos};
+use crate::id::{ExecId, InstrumentId, Symbol, TradeId, VenueOrderId};
 use crate::model::{Amount, Instrument, Liquidity, OrderKind, Px, Qty, Side, Tif};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +95,8 @@ pub struct Exchange {
     plans: VecDeque<Plan>,
     notes: Vec<Note>,
     books: BTreeMap<InstrumentId, Book>,
+    positions: BTreeMap<InstrumentId, Pos>,
+    funds: BTreeMap<Symbol, Funds>,
     next: u64,
     pub cancel_on_disconnect: bool,
 }
@@ -113,6 +117,8 @@ impl Exchange {
             plans: VecDeque::new(),
             notes: Vec::new(),
             books: BTreeMap::new(),
+            positions: BTreeMap::new(),
+            funds: BTreeMap::new(),
             next: 0,
             cancel_on_disconnect: false,
         }
@@ -299,9 +305,60 @@ impl Exchange {
             fee: Amount::default(),
             liquidity,
         };
+        self.hold(trade.instrument, trade.side, px, qty);
         self.fills.push(trade.clone());
         self.notes.push(Note::Fill(trade));
         true
+    }
+
+    fn hold(&mut self, instrument: InstrumentId, side: Side, px: Px, qty: Qty) {
+        let p = self.positions.get(&instrument).copied().unwrap_or(Pos {
+            instrument,
+            qty: Qty::default(),
+            avg_px: px,
+        });
+        let delta = match side {
+            Side::Buy => qty,
+            Side::Sell => -qty,
+        };
+        let next = p.qty + delta;
+        if next.is_zero() {
+            self.positions.remove(&instrument);
+            return;
+        }
+        let avg_px = if p.qty.is_zero() || p.qty.signum() != next.signum() {
+            px
+        } else if next.signum() == delta.signum() {
+            let r = Rounding::Bankers;
+            let held = p.qty.checked_abs().expect("qty").mul::<9, 9>(p.avg_px, r);
+            let added = qty.mul::<9, 9>(px, r);
+            held.zip(added)
+                .and_then(|(a, b)| a.checked_add(b))
+                .and_then(|c| c.div::<9, 9>(next.checked_abs().expect("qty"), r))
+                .expect("mock position fits")
+        } else {
+            p.avg_px
+        };
+        self.positions.insert(
+            instrument,
+            Pos {
+                instrument,
+                qty: next,
+                avg_px,
+            },
+        );
+    }
+
+    pub fn positions(&self) -> impl Iterator<Item = &Pos> {
+        self.positions.values()
+    }
+
+    pub fn set_funds(&mut self, f: Funds) {
+        self.funds.insert(f.asset, f);
+    }
+
+    pub fn funds(&self) -> impl Iterator<Item = &Funds> {
+        self.funds.values()
     }
 
     pub fn redeliver_last_fill(&mut self) {
