@@ -6,6 +6,8 @@
   `margin: Margin` (`Premium` or `Variation`) in place of `multiplier` and
   `inverse`. `Value::value(qty, px)` gives an additive value in the settle
   asset, so P&L is a difference of two values, rounded half to even once.
+  `Value::price(qty, amount)` is its inverse: the price at which `qty` is
+  worth `amount`.
 - `Event::Account(AccountEvent)`: `Funding`, `Settlement` (every open
   Variation position in one asset priced), `Delivery` (price in the
   instrument's own unit) and `Transfer`, each with a venue id so a

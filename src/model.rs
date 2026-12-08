@@ -84,6 +84,17 @@ impl Value {
             Value::Inverse(k) => qty.mul::<9, 9>(k, r)?.div::<9, 9>(px, r)?.checked_neg(),
         }
     }
+
+    pub fn price(self, qty: Qty, amount: Amount) -> Option<Px> {
+        let r = Rounding::Bankers;
+        let size = match self {
+            Value::Linear(k) | Value::Inverse(k) => qty.mul::<9, 9>(k, r)?,
+        };
+        match self {
+            Value::Linear(_) => amount.div::<9, 9>(size, r),
+            Value::Inverse(_) => size.div::<9, 9>(amount, r)?.checked_neg(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

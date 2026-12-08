@@ -59,3 +59,40 @@ fn zero_price_and_overflow_are_none() {
     assert_eq!(v(Value::Inverse(one()), "1000", "0"), None);
     assert_eq!(v(Value::Linear(one()), "9000000000", "2"), None);
 }
+
+#[test]
+fn price_inverts_value() {
+    let p = |rule: Value, q: &str, a: &str| rule.price(Qty::lit(q), Fixed::lit(a));
+    assert_eq!(
+        p(Value::Linear(one()), "0.5", "1500.125"),
+        Some(Px::lit("3000.25"))
+    );
+    assert_eq!(
+        p(Value::Linear(Fixed::lit("0.001")), "-3", "-0.3"),
+        Some(Px::lit("100"))
+    );
+    assert_eq!(
+        p(Value::Inverse(one()), "1000", "-0.02"),
+        Some(Px::lit("50000"))
+    );
+    assert_eq!(
+        p(Value::Inverse(one()), "-1000", "0.02"),
+        Some(Px::lit("50000"))
+    );
+    assert_eq!(
+        p(Value::Inverse(one()), "1000", "-0.018181818"),
+        Some(Px::lit("55000.00055"))
+    );
+}
+
+#[test]
+fn price_of_zero_is_none() {
+    assert_eq!(
+        Value::Linear(one()).price(Qty::lit("0"), Fixed::lit("1")),
+        None
+    );
+    assert_eq!(
+        Value::Inverse(one()).price(Qty::lit("10"), Fixed::lit("0")),
+        None
+    );
+}
