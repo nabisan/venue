@@ -7,11 +7,11 @@ use expect_test::expect;
 use persistent_connection::Closable;
 use time_ns::{Span, Time};
 use venue::mock::{Exchange, Note, Target};
-use venue::shell::{self, Conn, Kind};
+use venue::shell::{self, Conn, Kind, Links, NoFetch};
 use venue::suite::{self, Names, Sim};
 use venue::{
-    Adapter, ClientOrderId, Command, Event, Frame, Frames, InputRef, Liquidity, Order, OrderEvent,
-    OrderKind, Out, Px, Qty, SessionEvent, Side, Tif,
+    Adapter, Chan, ClientOrderId, Command, Event, Frame, Frames, InputRef, Liquidity, Order,
+    OrderEvent, OrderKind, Out, Px, Qty, SessionEvent, Side, Tif,
 };
 
 use crate::adapter::Line;
@@ -44,7 +44,7 @@ impl Venue {
             self.sim.note(&self.ex, START, &n, &mut self.frames);
         }
         if let Some(tx) = &self.to_client {
-            for f in self.frames.iter() {
+            for (_, f) in self.frames.iter() {
                 if let Frame::Text(s) = f {
                     let _ = tx.write(s.to_owned());
                 }
@@ -128,7 +128,7 @@ impl Conn for Mem {
         } else {
             let mut v = self.0.venue.borrow_mut();
             let v = &mut *v;
-            v.sim.frame(&mut v.ex, START, f, &mut v.frames);
+            v.sim.frame(&mut v.ex, START, Chan(0), f, &mut v.frames);
             v.flush();
             Ok(())
         };
@@ -194,7 +194,7 @@ async fn session(h: Handle) {
     let settings = suite::settings();
     let ins = suite::instruments();
     let shared = venue.clone();
-    let connect = move || {
+    let connect = move |_: Chan| {
         let v = shared.clone();
         async move {
             let rx = v.borrow_mut().accept();
@@ -205,11 +205,15 @@ async fn session(h: Handle) {
             })))
         }
     };
+    let links = Links {
+        connect,
+        fetch: NoFetch,
+        retry: Span::seconds(1),
+    };
     let task = h.spawn(shell::run(
         h.clone(),
         Line::new(&settings, &ins),
-        connect,
-        Span::seconds(1),
+        links,
         cmd_rx,
         ev_tx,
         move |i: &InputRef<'_>| bin_prot::frame::write(i, &mut tap.borrow_mut()),
@@ -274,11 +278,11 @@ pub(crate) fn reconnect() {
           0.000 filled c1 x1 4 @ 100 leaves 6 Maker
           0.000 venue drops the link
           0.000 down link
-          0.955 up
-          0.955 syncing
-          0.955 filled c1 x2 3 @ 100 leaves 3 Maker
-          0.955 ready
-          0.955 filled c1 x3 3 @ 100 leaves 0 Maker
+          1.213 up
+          1.213 syncing
+          1.213 filled c1 x2 3 @ 100 leaves 3 Maker
+          1.213 ready
+          1.213 filled c1 x3 3 @ 100 leaves 0 Maker
         replayed 14 inputs: 11 events identical
         "
     );

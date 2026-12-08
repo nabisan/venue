@@ -1,17 +1,17 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::{self, Write as _};
 use std::mem;
 
 use fixed::Fixed;
 use time_ns::{Span, Time};
 
-use crate::adapter::{Adapter, Frame, Frames, InputRef, Link, Out};
+use crate::adapter::{Adapter, Answer, Chan, Close, Frame, Frames, InputRef, Link, Out, Request};
 use crate::budget::Budget;
 use crate::event::{
     AccountEvent, Deny, Event, Funds, Level, MarketEvent, OrderEvent, Reject, Report, SessionEvent,
     Why,
 };
-use crate::id::{ClientOrderId, ExecId, InstrumentId, Symbol, Tag, Text, VenueId};
+use crate::id::{ClientOrderId, ExecId, InstrumentId, Sep, Symbol, Tag, Text, VenueId};
 use crate::mock::{Exchange, Note, Plan, Target};
 use crate::model::{
     Amend, Caps, Command, Instrument, InstrumentKind, Liquidity, Margin, Order, OrderKind, Px, Qty,
@@ -97,7 +97,8 @@ pub enum Bad {
 
 pub trait Sim {
     fn link_up(&mut self, ex: &mut Exchange);
-    fn frame(&mut self, ex: &mut Exchange, now: Time, f: Frame<'_>, out: &mut Frames);
+    fn frame(&mut self, ex: &mut Exchange, now: Time, chan: Chan, f: Frame<'_>, out: &mut Frames);
+    fn request(&mut self, ex: &mut Exchange, now: Time, r: &Request) -> Answer;
     fn note(&mut self, ex: &Exchange, now: Time, n: &Note, out: &mut Frames);
     fn bad(&mut self, ex: &Exchange, b: Bad, out: &mut Frames);
 }
@@ -1058,6 +1059,7 @@ struct Run<'f, F: Fixture> {
     muted: bool,
     out: Out,
     wire: Frames,
+    replies: VecDeque<(u64, Answer)>,
     notes: Vec<Note>,
     names: Names,
     check: Check,
@@ -1066,17 +1068,29 @@ struct Run<'f, F: Fixture> {
     trace: String,
 }
 
-fn label(s: &Settings, coid: u64) -> Target {
+fn label(s: &Settings, sep: Sep, coid: u64) -> Target {
     let mut l = String::new();
-    s.tag.label(ClientOrderId(coid), &mut l);
+    s.tag.label(sep, ClientOrderId(coid), &mut l);
     Target::Label(l)
 }
 
-fn trace_frame(t: &mut String, f: Frame<'_>) {
+fn trace_frame(t: &mut String, chan: Chan, f: Frame<'_>) {
     match f {
-        Frame::Text(s) => writeln!(t, "frame {s}"),
-        Frame::Binary(b) => writeln!(t, "frame {b:?}"),
+        Frame::Text(s) => writeln!(t, "frame {chan} {s}"),
+        Frame::Binary(b) => writeln!(t, "frame {chan} {b:?}"),
     }
+    .expect("String write");
+}
+
+fn trace_request(t: &mut String, r: &Request) {
+    writeln!(
+        t,
+        "request {} {} {} {}",
+        r.id,
+        r.method.as_str(),
+        r.target,
+        String::from_utf8_lossy(&r.body)
+    )
     .expect("String write");
 }
 
@@ -1095,6 +1109,7 @@ impl<'f, F: Fixture> Run<'f, F> {
             muted: false,
             out: Out::default(),
             wire: Frames::default(),
+            replies: VecDeque::new(),
             notes: Vec::new(),
             names: Names::default(),
             check: Check::default(),
@@ -1120,19 +1135,26 @@ impl<'f, F: Fixture> Run<'f, F> {
             }
         }
         let live = self.connected && !self.muted;
-        for f in self.out.frames.iter() {
-            trace_frame(&mut self.trace, f);
+        for (chan, f) in self.out.frames.iter() {
+            trace_frame(&mut self.trace, chan, f);
             if live {
-                self.sim.frame(&mut self.ex, self.now, f, &mut self.wire);
+                self.sim
+                    .frame(&mut self.ex, self.now, chan, f, &mut self.wire);
             }
         }
         self.out.frames.clear();
-        if let Some(why) = self.out.close.take() {
-            self.down(why.to_string());
+        for r in mem::take(&mut self.out.requests) {
+            trace_request(&mut self.trace, &r);
+            let a = self.sim.request(&mut self.ex, self.now, &r);
+            self.replies.push_back((r.id, a));
+        }
+        let first = self.out.close.drain(..).next();
+        if let Some(Close::Chan(_, why) | Close::All(why)) = first {
+            self.down(&why.to_string());
         }
     }
 
-    fn down(&mut self, why: String) {
+    fn down(&mut self, why: &str) {
         if !self.connected {
             return;
         }
@@ -1141,10 +1163,15 @@ impl<'f, F: Fixture> Run<'f, F> {
         self.ex.disconnect();
         self.wire.clear();
         let at = self.now;
-        self.input(&InputRef::Link {
-            at,
-            link: Link::Down { why },
-        });
+        for chan in self.adapter.channels().to_vec() {
+            self.input(&InputRef::Link {
+                at,
+                chan,
+                link: Link::Down {
+                    why: why.to_owned(),
+                },
+            });
+        }
     }
 
     fn pump(&mut self) {
@@ -1156,16 +1183,24 @@ impl<'f, F: Fixture> Run<'f, F> {
                 }
             }
             self.notes.clear();
-            if self.wire.is_empty() {
+            if self.wire.is_empty() && self.replies.is_empty() {
                 return;
             }
+            while let Some((id, a)) = self.replies.pop_front() {
+                let at = self.now;
+                self.input(&InputRef::Reply {
+                    at,
+                    id,
+                    reply: a.reply(),
+                });
+            }
             let batch = mem::take(&mut self.wire);
-            for f in batch.iter() {
+            for (chan, frame) in batch.iter() {
                 if !self.connected {
                     break;
                 }
                 let at = self.now;
-                self.input(&InputRef::Frame { at, frame: f });
+                self.input(&InputRef::Frame { at, chan, frame });
             }
         }
         panic!("frames never settle\n{}", self.log);
@@ -1188,14 +1223,21 @@ impl<'f, F: Fixture> Run<'f, F> {
     fn step(&mut self, st: &Step) {
         writeln!(self.log, "> {st}").expect("String write");
         let s = self.s;
+        let sep = self.adapter.caps().sep;
         match st {
             Step::Connect => {
                 self.connected = true;
                 self.sim.link_up(&mut self.ex);
                 let at = self.now;
-                self.input(&InputRef::Link { at, link: Link::Up });
+                for chan in self.adapter.channels().to_vec() {
+                    self.input(&InputRef::Link {
+                        at,
+                        chan,
+                        link: Link::Up,
+                    });
+                }
             }
-            Step::Disconnect => self.down("closed by peer".to_owned()),
+            Step::Disconnect => self.down("closed by peer"),
             Step::Restart => {
                 self.verify_replay();
                 self.connected = false;
@@ -1213,18 +1255,22 @@ impl<'f, F: Fixture> Run<'f, F> {
             }
             Step::Plan(p) => self.ex.plan(*p),
             Step::Fill(c, px, q) => {
-                self.ex
-                    .fill(&label(&s, *c), Px::lit(px), Qty::lit(q), Liquidity::Maker);
+                self.ex.fill(
+                    &label(&s, sep, *c),
+                    Px::lit(px),
+                    Qty::lit(q),
+                    Liquidity::Maker,
+                );
             }
             Step::Redeliver => self.ex.redeliver_last_fill(),
             Step::VenueCancel(c) => {
-                self.ex.close(&label(&s, *c), false, true);
+                self.ex.close(&label(&s, sep, *c), false, true);
             }
             Step::Expire(c) => {
-                self.ex.close(&label(&s, *c), true, true);
+                self.ex.close(&label(&s, sep, *c), true, true);
             }
             Step::Forget(c) => {
-                self.ex.close(&label(&s, *c), false, false);
+                self.ex.close(&label(&s, sep, *c), false, false);
             }
             Step::Foreign(sd, px, q) => {
                 self.ex.place_foreign(perp(), *sd, Px::lit(px), Qty::lit(q));
@@ -1286,8 +1332,11 @@ impl<'f, F: Fixture> Run<'f, F> {
             for e in out.events.drain(..) {
                 writeln!(trace, "{e:?}").expect("String write");
             }
-            for f in out.frames.iter() {
-                trace_frame(&mut trace, f);
+            for (chan, f) in out.frames.iter() {
+                trace_frame(&mut trace, chan, f);
+            }
+            for r in &out.requests {
+                trace_request(&mut trace, r);
             }
             out.clear();
         }

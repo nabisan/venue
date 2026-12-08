@@ -10,10 +10,10 @@ use venue::orders::{Fact, Gate, Orders};
 use venue::session::{Phase, Session};
 use venue::suite::{Settings, VENUE};
 use venue::{
-    Adapter, Address, Amend, Caps, ClientOrderId, Command, Event, ExecId, Fault, Fill, Flags,
-    Frame, Funds, Instrument, InstrumentId, Kinds, Level, Link, Liquidity, MarketEvent, Open,
-    OrderKind, Out, Pos, Report, Side, Snapshot, Stream, SubKey, Symbol, Tag, Tif, TradeId, Ts,
-    VenueOrderId, Why,
+    Adapter, Address, Amend, Caps, Chan, ClientOrderId, Close, Command, Event, ExecId, Fault, Fill,
+    Flags, Frame, Funds, Instrument, InstrumentId, Kinds, Level, Link, Liquidity, MarketEvent,
+    Open, OrderKind, Out, Pos, Reply, Report, Sep, Side, Snapshot, Stream, SubKey, Symbol, Tag,
+    Tif, TradeId, Ts, VenueOrderId, Why,
 };
 
 pub(crate) const CAPS: Caps = Caps {
@@ -29,7 +29,10 @@ pub(crate) const CAPS: Caps = Caps {
     amend: Amend::InPlace,
     address: Address::ClientId,
     cancel_all: true,
+    sep: Sep::Dot,
 };
+
+pub(crate) const CHAN: Chan = Chan(0);
 
 #[derive(Clone, Copy, Debug)]
 enum Pending {
@@ -169,7 +172,7 @@ impl Line {
             tag: s.tag,
             instruments: instruments.iter().map(|i| (i.id, *i)).collect(),
             orders: Orders::new(s.ack_timeout),
-            session: Session::new(s.heartbeat),
+            session: Session::new(CHAN, s.heartbeat),
             budget: s.budget,
             books: Sequencer::default(),
             req: 0,
@@ -191,12 +194,12 @@ impl Line {
 
     fn label_of(&mut self, coid: ClientOrderId) -> &str {
         self.label.clear();
-        self.tag.label(coid, &mut self.label);
+        self.tag.label(Sep::Dot, coid, &mut self.label);
         &self.label
     }
 
     fn coid(&self, label: &str) -> Option<ClientOrderId> {
-        self.tag.parse(label)
+        self.tag.parse(Sep::Dot, label)
     }
 
     fn sync(&mut self, now: Time, out: &mut Out) {
@@ -205,14 +208,14 @@ impl Line {
         self.fills.clear();
         let r = self.request(Pending::Sync);
         out.frames
-            .text(|b| write!(b, "sync {r}").expect("String write"));
+            .text(CHAN, |b| write!(b, "sync {r}").expect("String write"));
     }
 
     fn subscribe(&mut self, k: SubKey, out: &mut Out) {
         if let Stream::Book { .. } = k.stream {
             self.books.reset(k);
         }
-        out.frames.text(|b| {
+        out.frames.text(CHAN, |b| {
             write!(b, "sub {} {}", k.instrument, stream(k.stream)).expect("String write");
         });
     }
@@ -229,7 +232,7 @@ impl Line {
         }
         let r = self.request(Pending::New(o.coid));
         let label = self.label_of(o.coid).to_owned();
-        out.frames.text(|b| {
+        out.frames.text(CHAN, |b| {
             write!(
                 b,
                 "new {r} {label} {} {} {} ",
@@ -344,7 +347,7 @@ impl Line {
                     let opens = std::mem::take(&mut self.opens);
                     let fills = std::mem::take(&mut self.fills);
                     self.orders.reconcile(&opens, fills, now, out);
-                    if out.close.is_none() {
+                    if out.close.is_empty() {
                         self.session.set_ready(now, out);
                     }
                 }
@@ -611,6 +614,10 @@ impl Adapter for Line {
         CAPS
     }
 
+    fn channels(&self) -> &[Chan] {
+        &[CHAN]
+    }
+
     fn command(&mut self, now: Time, cmd: Command, out: &mut Out) {
         match cmd {
             Command::Submit(o) => self.submit(now, o, out),
@@ -627,8 +634,9 @@ impl Adapter for Line {
                 let label = self.label_of(coid).to_owned();
                 let px = px.unwrap_or(old);
                 let qty = qty.unwrap_or(e.order.qty);
-                out.frames
-                    .text(|b| write!(b, "amend {r} {label} {px} {qty}").expect("String write"));
+                out.frames.text(CHAN, |b| {
+                    write!(b, "amend {r} {label} {px} {qty}").expect("String write");
+                });
             }
             Command::Cancel { coid } => {
                 let inst = self.orders.get(coid).map(|e| e.order.instrument);
@@ -638,15 +646,16 @@ impl Adapter for Line {
                 }
                 let r = self.request(Pending::Cancel(coid));
                 let label = self.label_of(coid).to_owned();
-                out.frames
-                    .text(|b| write!(b, "cancel {r} {label}").expect("String write"));
+                out.frames.text(CHAN, |b| {
+                    write!(b, "cancel {r} {label}").expect("String write");
+                });
             }
             Command::CancelAll { instrument } => {
                 if !self.session.ready() || !self.budget.take(now, Class::Cancel) {
                     return;
                 }
                 let r = self.request(Pending::CancelAll);
-                out.frames.text(|b| {
+                out.frames.text(CHAN, |b| {
                     match instrument {
                         Some(i) => write!(b, "cancelall {r} {i}"),
                         None => write!(b, "cancelall {r} -"),
@@ -666,13 +675,13 @@ impl Adapter for Line {
                 }
                 let r = self.request(Pending::Snapshot);
                 out.frames
-                    .text(|b| write!(b, "account {r}").expect("String write"));
+                    .text(CHAN, |b| write!(b, "account {r}").expect("String write"));
             }
             Command::Unsubscribe(k) => {
                 let live = matches!(self.session.phase(), Phase::Syncing | Phase::Ready);
                 self.books.remove(&k);
                 if self.session.unsubscribe(&k) && live {
-                    out.frames.text(|b| {
+                    out.frames.text(CHAN, |b| {
                         write!(b, "unsub {} {}", k.instrument, stream(k.stream))
                             .expect("String write");
                     });
@@ -681,7 +690,7 @@ impl Adapter for Line {
         }
     }
 
-    fn frame(&mut self, now: Time, f: Frame<'_>, out: &mut Out) {
+    fn frame(&mut self, now: Time, _: Chan, f: Frame<'_>, out: &mut Out) {
         self.session.recv(now);
         let Frame::Text(s) = f else {
             self.session.close(Why::Fault(Fault::Unparseable), out);
@@ -690,16 +699,20 @@ impl Adapter for Line {
         if let Err(Bad(fault)) = self.on_frame(now, s, out) {
             self.session.close(Why::Fault(fault), out);
         }
-        if let Some(why) = out.close.clone() {
+        let all = out.close.iter().find_map(|c| match c {
+            Close::All(why) => Some(why.clone()),
+            Close::Chan(..) => None,
+        });
+        if let Some(why) = all {
             self.session.close(why, out);
         }
     }
 
-    fn link(&mut self, now: Time, link: &Link, out: &mut Out) {
+    fn link(&mut self, now: Time, _: Chan, link: &Link, out: &mut Out) {
         match link {
             Link::Up => {
                 self.session.up(now, out);
-                out.frames.text(|b| b.push_str("login"));
+                out.frames.text(CHAN, |b| b.push_str("login"));
             }
             Link::Down { why } => {
                 self.orders.down(now, out);
@@ -712,12 +725,17 @@ impl Adapter for Line {
         }
     }
 
+    fn reply(&mut self, _: Time, _: u64, _: Reply<'_>, out: &mut Out) {
+        self.session
+            .close(Why::Fault(Fault::Protocol("no requests")), out);
+    }
+
     fn tick(&mut self, now: Time, out: &mut Out) {
         if self.orders.tick(now, out) && self.session.ready() {
             self.sync(now, out);
         }
         if self.session.tick(now, out) {
-            out.frames.text(|b| b.push_str("ping"));
+            out.frames.text(CHAN, |b| b.push_str("ping"));
         }
     }
 

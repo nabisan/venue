@@ -4,7 +4,7 @@ use bin_prot::BinIo;
 use fixed::{Fixed, Rounding};
 use time_ns::Time;
 
-use crate::id::{ClientOrderId, InstrumentId, Symbol};
+use crate::id::{ClientOrderId, InstrumentId, Sep, Symbol};
 
 pub type Px = Fixed<9>;
 pub type Qty = Fixed<9>;
@@ -183,4 +183,5 @@ pub struct Caps {
     pub amend: Amend,
     pub address: Address,
     pub cancel_all: bool,
+    pub sep: Sep,
 }

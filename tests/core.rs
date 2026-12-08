@@ -5,10 +5,10 @@ use venue::budget::{Budget, Class};
 use venue::orders::{Fact, Gate, Orders, State};
 use venue::session::Session;
 use venue::{
-    Address, Amend, Caps, ClientOrderId, Command, Event, ExecId, Fault, Fill, Flags, Frame,
-    InputRef, Instrument, InstrumentId, InstrumentKind, Kinds, Link, Liquidity, Margin, Open,
-    Order, OrderEvent, OrderKind, Out, Px, Qty, Report, Side, Stream, SubKey, Symbol, Tag, Text,
-    Tif, Ts, Value, VenueId, VenueOrderId, Why,
+    Address, Amend, Caps, Chan, ClientOrderId, Close, Command, Event, ExecId, Fault, Fill, Flags,
+    Frame, InputRef, Instrument, InstrumentId, InstrumentKind, Kinds, Link, Liquidity, Margin,
+    Open, Order, OrderEvent, OrderKind, Out, Px, Qty, Reply, Report, Sep, Side, Stream, SubKey,
+    Symbol, Tag, Text, Tif, Ts, Value, VenueId, VenueOrderId, Why,
 };
 
 const T0: Time = Time::from_unix_ns(1_800_000_000_000_000_000);
@@ -57,6 +57,7 @@ const CAPS: Caps = Caps {
     amend: Amend::InPlace,
     address: Address::VenueIdOnly,
     cancel_all: true,
+    sep: Sep::Dot,
 };
 
 fn order(coid: u64, qty: &str) -> Order {
@@ -136,10 +137,16 @@ impl Book {
 fn tag_labels() {
     let t = Tag::new("qm1").expect("tag");
     let mut s = String::new();
-    t.label(ClientOrderId(42), &mut s);
+    t.label(Sep::Dot, ClientOrderId(42), &mut s);
     assert_eq!(s, "qm1.42");
-    assert_eq!(t.parse("qm1.42"), Some(ClientOrderId(42)));
-    assert_eq!(t.parse("qm1.0"), Some(ClientOrderId(0)));
+    s.clear();
+    t.label(Sep::Dash, ClientOrderId(42), &mut s);
+    assert_eq!(s, "qm1-42");
+    assert_eq!(t.parse(Sep::Dot, "qm1.42"), Some(ClientOrderId(42)));
+    assert_eq!(t.parse(Sep::Dash, "qm1-42"), Some(ClientOrderId(42)));
+    assert_eq!(t.parse(Sep::Dot, "qm1.0"), Some(ClientOrderId(0)));
+    assert_eq!(t.parse(Sep::Dash, "qm1.42"), None);
+    assert_eq!(t.parse(Sep::Dot, "qm1-42"), None);
     for bad in [
         "qm1.042",
         "qm1.",
@@ -149,7 +156,7 @@ fn tag_labels() {
         "qm1.+4",
         "qm1.18446744073709551616",
     ] {
-        assert_eq!(t.parse(bad), None, "{bad}");
+        assert_eq!(t.parse(Sep::Dot, bad), None, "{bad}");
     }
     for bad in ["", "QM", "q.m", "abcdefghi"] {
         assert!(Tag::new(bad).is_none(), "{bad}");
@@ -214,21 +221,51 @@ fn input_round_trip() {
         },
         InputRef::Frame {
             at: ms(1),
+            chan: Chan(0),
             frame: Frame::Text("{\"id\":1}"),
         },
         InputRef::Frame {
             at: ms(2),
+            chan: Chan(2),
             frame: Frame::Binary(&[0, 255, 7]),
         },
         InputRef::Link {
             at: ms(3),
+            chan: Chan(1),
             link: Link::Down {
                 why: "reset".to_owned(),
             },
         },
         InputRef::Link {
             at: ms(3),
+            chan: Chan(1),
             link: Link::Up,
+        },
+        InputRef::Reply {
+            at: ms(4),
+            id: 41,
+            reply: Reply::Response {
+                status: 202,
+                body: b"",
+            },
+        },
+        InputRef::Reply {
+            at: ms(4),
+            id: 42,
+            reply: Reply::Response {
+                status: 200,
+                body: b"{\"orderId\":\"1\"}",
+            },
+        },
+        InputRef::Reply {
+            at: ms(5),
+            id: 43,
+            reply: Reply::Lost { sent: true },
+        },
+        InputRef::Reply {
+            at: ms(5),
+            id: 44,
+            reply: Reply::Timeout,
         },
         InputRef::Tick { at: ms(4) },
     ];
@@ -238,7 +275,7 @@ fn input_round_trip() {
     }
     assert_eq!(
         bin_prot::digest::<InputRef<'_>>().to_string(),
-        "52efaff6c10d4389dc3fde8eb60276ca"
+        "56a76b6aee1bc79e9ed397980ab80352"
     );
 }
 
@@ -250,7 +287,7 @@ fn voi_change_is_a_fault() {
     b.ack(1, "b");
     assert_eq!(
         b.out.close,
-        Some(Why::Fault(Fault::VoiChanged(ClientOrderId(1))))
+        [Close::All(Why::Fault(Fault::VoiChanged(ClientOrderId(1))))]
     );
 }
 
@@ -361,7 +398,7 @@ fn amend_below_filled_is_a_fault() {
     );
     assert_eq!(
         b.out.close,
-        Some(Why::Fault(Fault::Overfill(ClientOrderId(1))))
+        [Close::All(Why::Fault(Fault::Overfill(ClientOrderId(1))))]
     );
 }
 
@@ -388,7 +425,7 @@ fn unaddressable_until_acked() {
 
 #[test]
 fn heartbeat() {
-    let mut s = Session::new(Span::seconds(5));
+    let mut s = Session::new(Chan(3), Span::seconds(5));
     let mut out = Out::default();
     assert_eq!(s.deadline(), None);
     s.up(T0, &mut out);
@@ -399,6 +436,6 @@ fn heartbeat() {
     assert_eq!(s.deadline(), Some(ms(10_000)));
     assert!(s.tick(ms(10_000), &mut out));
     assert!(!s.tick(ms(16_000), &mut out));
-    assert_eq!(out.close, Some(Why::Heartbeat));
+    assert_eq!(out.close, [Close::Chan(Chan(3), Why::Heartbeat)]);
     assert_eq!(s.deadline(), None);
 }

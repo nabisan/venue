@@ -16,13 +16,16 @@ pub mod shell;
 #[cfg(feature = "suite")]
 pub mod suite;
 
-pub use adapter::{Adapter, Frame, Frames, InputRef, Link, Out, replay};
+pub use adapter::{
+    Adapter, Answer, Chan, Close, Frame, Frames, InputRef, Link, Method, Out, Reply, Request,
+    replay,
+};
 pub use event::{
     AccountEvent, Deny, Event, Fault, Fill, Funds, Level, MarketEvent, Open, OrderEvent, Pos,
     Reject, Report, SessionEvent, Snapshot, Ts, Why,
 };
 pub use id::{
-    ClientOrderId, ExecId, InstrumentId, Symbol, Tag, Text, TradeId, VenueId, VenueOrderId,
+    ClientOrderId, ExecId, InstrumentId, Sep, Symbol, Tag, Text, TradeId, VenueId, VenueOrderId,
 };
 pub use model::{
     Address, Amend, Amount, Caps, Command, Flags, Instrument, InstrumentKind, Kinds, Liquidity,

@@ -5,7 +5,12 @@ use fixed::Fixed;
 use time_ns::Time;
 use venue::mock::{Exchange, Note, Reply, Resting, Target, Trade};
 use venue::suite::{Bad, Sim, VENUE};
-use venue::{Frame, Frames, InstrumentId, Level, Liquidity, OrderKind, Px, Side, Symbol, Tif};
+use venue::{
+    Answer, Chan, Frame, Frames, InstrumentId, Level, Liquidity, OrderKind, Px, Request, Side,
+    Symbol, Tif,
+};
+
+use crate::adapter::CHAN;
 
 #[derive(Debug, Default)]
 pub(crate) struct LineSim {
@@ -42,9 +47,11 @@ fn levels(b: &mut String, ls: &[Level]) {
 
 fn reply<T>(out: &mut Frames, r: u64, x: Reply<T>, ok: impl FnOnce(&mut String, T)) {
     match x {
-        Reply::Ok(v) => out.text(|b| ok(b, v)),
+        Reply::Ok(v) => out.text(CHAN, |b| ok(b, v)),
         Reply::Nack { code, text } => {
-            out.text(|b| write!(b, "nack {r} {code} {text}").expect("String write"));
+            out.text(CHAN, |b| {
+                write!(b, "nack {r} {code} {text}").expect("String write");
+            });
         }
         Reply::Silent => {}
     }
@@ -96,18 +103,22 @@ impl Sim for LineSim {
         self.subs.clear();
     }
 
-    fn frame(&mut self, ex: &mut Exchange, _: Time, frame: Frame<'_>, out: &mut Frames) {
+    fn request(&mut self, _: &mut Exchange, _: Time, _: &Request) -> Answer {
+        Answer::Lost { sent: false }
+    }
+
+    fn frame(&mut self, ex: &mut Exchange, _: Time, _: Chan, frame: Frame<'_>, out: &mut Frames) {
         let Frame::Text(line) = frame else { return };
         let words: Vec<&str> = line.split_whitespace().collect();
         match words[..] {
-            ["login"] => out.text(|b| b.push_str("welcome")),
-            ["ping"] => out.text(|b| b.push_str("pong")),
+            ["login"] => out.text(CHAN, |b| b.push_str("welcome")),
+            ["ping"] => out.text(CHAN, |b| b.push_str("pong")),
             ["sub", inst, kind] => {
                 let id = instrument(inst);
                 self.subs.insert((id, kind.chars().next().expect("kind")));
                 if kind == "k" {
                     let (seq, ls) = ex.book_snapshot(id);
-                    out.text(|b| {
+                    out.text(CHAN, |b| {
                         write!(b, "book {inst} 0 {seq} s").expect("String write");
                         levels(b, &ls);
                     });
@@ -158,31 +169,33 @@ impl Sim for LineSim {
             }
             ["account", req] => {
                 for p in ex.positions() {
-                    out.text(|b| {
+                    out.text(CHAN, |b| {
                         write!(b, "apos {req} {} {} {}", p.instrument, p.qty, p.avg_px)
                             .expect("String write");
                     });
                 }
                 for f in ex.funds() {
-                    out.text(|b| {
+                    out.text(CHAN, |b| {
                         write!(b, "afunds {req} {} {} {}", f.asset, f.cash, f.unsettled)
                             .expect("String write");
                     });
                 }
-                out.text(|b| write!(b, "accounted {req}").expect("String write"));
+                out.text(CHAN, |b| {
+                    write!(b, "accounted {req}").expect("String write");
+                });
             }
             ["sync", req] => {
                 let req: u64 = req.parse().expect("req");
                 for o in ex.open() {
-                    out.text(|b| open_line(b, req, o));
+                    out.text(CHAN, |b| open_line(b, req, o));
                 }
                 for t in ex.fills() {
-                    out.text(|b| {
+                    out.text(CHAN, |b| {
                         write!(b, "sfill {req} ").expect("String write");
                         fill_line(b, t, &t.px.to_string());
                     });
                 }
-                out.text(|b| write!(b, "synced {req}").expect("String write"));
+                out.text(CHAN, |b| write!(b, "synced {req}").expect("String write"));
             }
             _ => panic!("line sim: unexpected frame {line:?}"),
         }
@@ -190,7 +203,7 @@ impl Sim for LineSim {
 
     fn note(&mut self, _: &Exchange, _: Time, n: &Note, out: &mut Frames) {
         match n {
-            Note::Fill(t) => out.text(|b| {
+            Note::Fill(t) => out.text(CHAN, |b| {
                 b.push_str("fill ");
                 fill_line(b, t, &t.px.to_string());
             }),
@@ -198,7 +211,7 @@ impl Sim for LineSim {
                 voi,
                 label: l,
                 expired,
-            } => out.text(|b| {
+            } => out.text(CHAN, |b| {
                 let k = if *expired { 'e' } else { 'c' };
                 write!(b, "closed {voi} {} {k}", label(l)).expect("String write");
             }),
@@ -209,7 +222,7 @@ impl Sim for LineSim {
                 levels: ls,
             } => {
                 if self.subs.contains(&(*instrument, 'k')) {
-                    out.text(|b| {
+                    out.text(CHAN, |b| {
                         write!(b, "book {instrument} {prev} {seq} d").expect("String write");
                         levels(b, ls);
                     });
@@ -223,7 +236,7 @@ impl Sim for LineSim {
                 aggressor,
             } => {
                 if self.subs.contains(&(*instrument, 't')) {
-                    out.text(|b| {
+                    out.text(CHAN, |b| {
                         write!(b, "trade {instrument} {id} {px} {qty} {}", side(*aggressor))
                             .expect("String write");
                     });
@@ -238,7 +251,7 @@ impl Sim for LineSim {
                     let s = |x: Option<(Px, Px)>| {
                         x.map_or("- -".to_owned(), |(p, q)| format!("{p} {q}"))
                     };
-                    out.text(|b| {
+                    out.text(CHAN, |b| {
                         write!(b, "quote {instrument} {} {}", s(*bid), s(*ask))
                             .expect("String write");
                     });
@@ -249,7 +262,7 @@ impl Sim for LineSim {
 
     fn bad(&mut self, ex: &Exchange, b: Bad, out: &mut Frames) {
         match b {
-            Bad::Unparseable => out.text(|s| s.push_str("@@@")),
+            Bad::Unparseable => out.text(CHAN, |s| s.push_str("@@@")),
             Bad::Precision => {
                 let o = ex.open().next().expect("an open order");
                 let t = Trade {
@@ -263,7 +276,7 @@ impl Sim for LineSim {
                     fee: Fixed::default(),
                     liquidity: Liquidity::Maker,
                 };
-                out.text(|s| {
+                out.text(CHAN, |s| {
                     s.push_str("fill ");
                     fill_line(s, &t, "100.0000000001");
                 });

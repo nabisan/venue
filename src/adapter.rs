@@ -6,6 +6,15 @@ use time_ns::Time;
 use crate::event::{Event, Why};
 use crate::model::{Caps, Command};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Chan(pub u8);
+
+impl std::fmt::Display for Chan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "chan {}", self.0)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Frame<'a> {
     Text(&'a str),
@@ -25,26 +34,26 @@ impl<'a> Frame<'a> {
 pub struct Frames {
     text: String,
     bin: Vec<u8>,
-    index: Vec<(bool, Range<usize>)>,
+    index: Vec<(Chan, bool, Range<usize>)>,
 }
 
 impl Frames {
-    pub fn text(&mut self, write: impl FnOnce(&mut String)) {
+    pub fn text(&mut self, chan: Chan, write: impl FnOnce(&mut String)) {
         let start = self.text.len();
         write(&mut self.text);
-        self.index.push((true, start..self.text.len()));
+        self.index.push((chan, true, start..self.text.len()));
     }
 
-    pub fn binary(&mut self, write: impl FnOnce(&mut Vec<u8>)) {
+    pub fn binary(&mut self, chan: Chan, write: impl FnOnce(&mut Vec<u8>)) {
         let start = self.bin.len();
         write(&mut self.bin);
-        self.index.push((false, start..self.bin.len()));
+        self.index.push((chan, false, start..self.bin.len()));
     }
 
-    pub fn push(&mut self, f: Frame<'_>) {
+    pub fn push(&mut self, chan: Chan, f: Frame<'_>) {
         match f {
-            Frame::Text(s) => self.text(|b| b.push_str(s)),
-            Frame::Binary(s) => self.binary(|b| b.extend_from_slice(s)),
+            Frame::Text(s) => self.text(chan, |b| b.push_str(s)),
+            Frame::Binary(s) => self.binary(chan, |b| b.extend_from_slice(s)),
         }
     }
 
@@ -56,16 +65,17 @@ impl Frames {
         self.index.is_empty()
     }
 
-    pub fn get(&self, i: usize) -> Frame<'_> {
-        let (text, r) = &self.index[i];
-        if *text {
+    pub fn get(&self, i: usize) -> (Chan, Frame<'_>) {
+        let (chan, text, r) = &self.index[i];
+        let f = if *text {
             Frame::Text(&self.text[r.clone()])
         } else {
             Frame::Binary(&self.bin[r.clone()])
-        }
+        };
+        (*chan, f)
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = Frame<'_>> {
+    pub fn iter(&self) -> impl Iterator<Item = (Chan, Frame<'_>)> {
         (0..self.len()).map(|i| self.get(i))
     }
 
@@ -76,11 +86,72 @@ impl Frames {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+    Put,
+    Delete,
+}
+
+impl Method {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Method::Get => "GET",
+            Method::Post => "POST",
+            Method::Put => "PUT",
+            Method::Delete => "DELETE",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub id: u64,
+    pub method: Method,
+    pub target: String,
+    pub body: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reply<'a> {
+    Response { status: u16, body: &'a [u8] },
+    Lost { sent: bool },
+    Timeout,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Response { status: u16, body: Vec<u8> },
+    Lost { sent: bool },
+    Timeout,
+}
+
+impl Answer {
+    pub fn reply(&self) -> Reply<'_> {
+        match self {
+            Answer::Response { status, body } => Reply::Response {
+                status: *status,
+                body,
+            },
+            Answer::Lost { sent } => Reply::Lost { sent: *sent },
+            Answer::Timeout => Reply::Timeout,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Close {
+    Chan(Chan, Why),
+    All(Why),
+}
+
 #[derive(Debug, Default)]
 pub struct Out {
     pub frames: Frames,
+    pub requests: Vec<Request>,
     pub events: Vec<Event>,
-    pub close: Option<Why>,
+    pub close: Vec<Close>,
 }
 
 impl Out {
@@ -88,16 +159,23 @@ impl Out {
         self.events.push(e);
     }
 
-    pub fn close(&mut self, why: Why) {
-        if self.close.is_none() {
-            self.close = Some(why);
-        }
+    pub fn request(&mut self, r: Request) {
+        self.requests.push(r);
+    }
+
+    pub fn close(&mut self, chan: Chan, why: Why) {
+        self.close.push(Close::Chan(chan, why));
+    }
+
+    pub fn close_all(&mut self, why: Why) {
+        self.close.push(Close::All(why));
     }
 
     pub fn clear(&mut self) {
         self.frames.clear();
+        self.requests.clear();
         self.events.clear();
-        self.close = None;
+        self.close.clear();
     }
 }
 
@@ -109,17 +187,20 @@ pub enum Link {
 
 pub trait Adapter {
     fn caps(&self) -> Caps;
+    fn channels(&self) -> &[Chan];
     fn command(&mut self, now: Time, cmd: Command, out: &mut Out);
-    fn frame(&mut self, now: Time, f: Frame<'_>, out: &mut Out);
-    fn link(&mut self, now: Time, link: &Link, out: &mut Out);
+    fn frame(&mut self, now: Time, chan: Chan, f: Frame<'_>, out: &mut Out);
+    fn link(&mut self, now: Time, chan: Chan, link: &Link, out: &mut Out);
+    fn reply(&mut self, now: Time, id: u64, reply: Reply<'_>, out: &mut Out);
     fn tick(&mut self, now: Time, out: &mut Out);
     fn deadline(&self) -> Option<Time>;
 
     fn input(&mut self, i: &InputRef<'_>, out: &mut Out) {
         match i {
             InputRef::Command { at, cmd } => self.command(*at, *cmd, out),
-            InputRef::Frame { at, frame } => self.frame(*at, *frame, out),
-            InputRef::Link { at, link } => self.link(*at, link, out),
+            InputRef::Frame { at, chan, frame } => self.frame(*at, *chan, *frame, out),
+            InputRef::Link { at, chan, link } => self.link(*at, *chan, link, out),
+            InputRef::Reply { at, id, reply } => self.reply(*at, *id, *reply, out),
             InputRef::Tick { at } => self.tick(*at, out),
         }
     }
@@ -127,10 +208,28 @@ pub trait Adapter {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputRef<'a> {
-    Command { at: Time, cmd: Command },
-    Frame { at: Time, frame: Frame<'a> },
-    Link { at: Time, link: Link },
-    Tick { at: Time },
+    Command {
+        at: Time,
+        cmd: Command,
+    },
+    Frame {
+        at: Time,
+        chan: Chan,
+        frame: Frame<'a>,
+    },
+    Link {
+        at: Time,
+        chan: Chan,
+        link: Link,
+    },
+    Reply {
+        at: Time,
+        id: u64,
+        reply: Reply<'a>,
+    },
+    Tick {
+        at: Time,
+    },
 }
 
 impl InputRef<'_> {
@@ -139,9 +238,17 @@ impl InputRef<'_> {
             InputRef::Command { at, .. }
             | InputRef::Frame { at, .. }
             | InputRef::Link { at, .. }
+            | InputRef::Reply { at, .. }
             | InputRef::Tick { at } => *at,
         }
     }
+}
+
+#[derive(BinIo)]
+enum WireReply<'a> {
+    Response { status: u16, body: Bytes<'a> },
+    Lost { sent: bool },
+    Timeout,
 }
 
 #[derive(BinIo)]
@@ -152,12 +259,19 @@ enum Wire<'a> {
     },
     Frame {
         at: i64,
+        chan: u8,
         text: bool,
         bytes: Bytes<'a>,
     },
     Link {
         at: i64,
+        chan: u8,
         link: Link,
+    },
+    Reply {
+        at: i64,
+        id: u64,
+        reply: WireReply<'a>,
     },
     Tick {
         at: i64,
@@ -171,14 +285,28 @@ impl<'a> InputRef<'a> {
                 at: at.unix_ns(),
                 cmd: *cmd,
             },
-            InputRef::Frame { at, frame } => Wire::Frame {
+            InputRef::Frame { at, chan, frame } => Wire::Frame {
                 at: at.unix_ns(),
+                chan: chan.0,
                 text: matches!(frame, Frame::Text(_)),
                 bytes: Bytes(frame.bytes()),
             },
-            InputRef::Link { at, link } => Wire::Link {
+            InputRef::Link { at, chan, link } => Wire::Link {
                 at: at.unix_ns(),
+                chan: chan.0,
                 link: link.clone(),
+            },
+            InputRef::Reply { at, id, reply } => Wire::Reply {
+                at: at.unix_ns(),
+                id: *id,
+                reply: match reply {
+                    Reply::Response { status, body } => WireReply::Response {
+                        status: *status,
+                        body: Bytes(body),
+                    },
+                    Reply::Lost { sent } => WireReply::Lost { sent: *sent },
+                    Reply::Timeout => WireReply::Timeout,
+                },
             },
             InputRef::Tick { at } => Wire::Tick { at: at.unix_ns() },
         }
@@ -202,17 +330,36 @@ impl<'de> BinRead<'de> for InputRef<'de> {
                 at: Time::from_unix_ns(at),
                 cmd,
             },
-            Wire::Frame { at, text, bytes } => InputRef::Frame {
+            Wire::Frame {
+                at,
+                chan,
+                text,
+                bytes,
+            } => InputRef::Frame {
                 at: Time::from_unix_ns(at),
+                chan: Chan(chan),
                 frame: if text {
                     Frame::Text(std::str::from_utf8(bytes.0).map_err(|_| ReadError::Utf8)?)
                 } else {
                     Frame::Binary(bytes.0)
                 },
             },
-            Wire::Link { at, link } => InputRef::Link {
+            Wire::Link { at, chan, link } => InputRef::Link {
                 at: Time::from_unix_ns(at),
+                chan: Chan(chan),
                 link,
+            },
+            Wire::Reply { at, id, reply } => InputRef::Reply {
+                at: Time::from_unix_ns(at),
+                id,
+                reply: match reply {
+                    WireReply::Response { status, body } => Reply::Response {
+                        status,
+                        body: body.0,
+                    },
+                    WireReply::Lost { sent } => Reply::Lost { sent },
+                    WireReply::Timeout => Reply::Timeout,
+                },
             },
             Wire::Tick { at } => InputRef::Tick {
                 at: Time::from_unix_ns(at),

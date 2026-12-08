@@ -114,7 +114,7 @@ fn ts(now: Time, venue: Option<Time>) -> Ts {
 }
 
 fn fault(f: Fault, out: &mut Out) {
-    out.close(Why::Fault(f));
+    out.close_all(Why::Fault(f));
 }
 
 fn accept(e: &mut Entry, now: Time, venue: Option<Time>, out: &mut Out) {
@@ -669,7 +669,7 @@ impl Orders {
     ) {
         for (coid, f) in fills {
             self.fill(coid, f, now, true, out);
-            if out.close.is_some() {
+            if !out.close.is_empty() {
                 return;
             }
         }

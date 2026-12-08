@@ -157,7 +157,21 @@ impl fmt::Display for InstrumentId {
     }
 }
 
-// Label: "<tag>.<coid>".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Sep {
+    Dot,
+    Dash,
+}
+
+impl Sep {
+    pub fn as_char(self) -> char {
+        match self {
+            Sep::Dot => '.',
+            Sep::Dash => '-',
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Tag(Text);
 
@@ -176,12 +190,14 @@ impl Tag {
         self.0.as_str()
     }
 
-    pub fn label(&self, coid: ClientOrderId, out: &mut String) {
-        write!(out, "{}.{}", self.as_str(), coid.0).expect("String write");
+    pub fn label(&self, sep: Sep, coid: ClientOrderId, out: &mut String) {
+        write!(out, "{}{}{}", self.as_str(), sep.as_char(), coid.0).expect("String write");
     }
 
-    pub fn parse(&self, label: &str) -> Option<ClientOrderId> {
-        let n = label.strip_prefix(self.as_str())?.strip_prefix('.')?;
+    pub fn parse(&self, sep: Sep, label: &str) -> Option<ClientOrderId> {
+        let n = label
+            .strip_prefix(self.as_str())?
+            .strip_prefix(sep.as_char())?;
         let canonical = n == "0" || (!n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()));
         if canonical {
             n.parse().ok().map(ClientOrderId)

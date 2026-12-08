@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use time_ns::{Span, Time};
 
-use crate::adapter::Out;
+use crate::adapter::{Chan, Out};
 use crate::event::{Event, SessionEvent, Ts, Why};
 use crate::model::SubKey;
 
@@ -16,6 +16,7 @@ pub enum Phase {
 
 #[derive(Clone, Debug)]
 pub struct Session {
+    chan: Chan,
     phase: Phase,
     subs: BTreeSet<SubKey>,
     heartbeat: Span,
@@ -25,9 +26,10 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(heartbeat: Span) -> Session {
+    pub fn new(chan: Chan, heartbeat: Span) -> Session {
         assert!(heartbeat > Span::ZERO);
         Session {
+            chan,
             phase: Phase::Down,
             subs: BTreeSet::new(),
             heartbeat,
@@ -35,6 +37,10 @@ impl Session {
             last_ping: Time::EPOCH,
             closing: None,
         }
+    }
+
+    pub fn chan(&self) -> Chan {
+        self.chan
     }
 
     pub fn phase(&self) -> Phase {
@@ -78,7 +84,7 @@ impl Session {
     pub fn close(&mut self, why: Why, out: &mut Out) {
         if self.closing.is_none() && self.phase != Phase::Down {
             self.closing = Some(why.clone());
-            out.close(why);
+            out.close(self.chan, why);
         }
     }
 
