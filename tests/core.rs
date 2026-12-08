@@ -6,9 +6,9 @@ use venue::orders::{Fact, Gate, Orders, State};
 use venue::session::Session;
 use venue::{
     Address, Amend, Caps, ClientOrderId, Command, Event, ExecId, Fault, Fill, Flags, Frame,
-    InputRef, Instrument, InstrumentId, InstrumentKind, Kinds, Link, Liquidity, Open, Order,
-    OrderEvent, OrderKind, Out, Px, Qty, Report, Side, Stream, SubKey, Symbol, Tag, Text, Tif, Ts,
-    VenueId, VenueOrderId, Why,
+    InputRef, Instrument, InstrumentId, InstrumentKind, Kinds, Link, Liquidity, Margin, Open,
+    Order, OrderEvent, OrderKind, Out, Px, Qty, Report, Side, Stream, SubKey, Symbol, Tag, Text,
+    Tif, Ts, Value, VenueId, VenueOrderId, Why,
 };
 
 const T0: Time = Time::from_unix_ns(1_800_000_000_000_000_000);
@@ -35,11 +35,11 @@ fn instrument() -> Instrument {
         tick: Px::lit("0.5"),
         lot: Qty::lit("10"),
         min_qty: Qty::lit("10"),
-        multiplier: Fixed::lit("10"),
+        value: Value::Inverse(Fixed::lit("1")),
+        margin: Margin::Variation,
         base: sym("BTC"),
         quote: sym("USD"),
         settle: sym("BTC"),
-        inverse: true,
         expiry: None,
     }
 }

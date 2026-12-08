@@ -8,13 +8,13 @@ use time_ns::{Span, Time};
 use crate::adapter::{Adapter, Frame, Frames, InputRef, Link, Out};
 use crate::budget::Budget;
 use crate::event::{
-    Deny, Event, Level, MarketEvent, OrderEvent, Reject, Report, SessionEvent, Why,
+    AccountEvent, Deny, Event, Level, MarketEvent, OrderEvent, Reject, Report, SessionEvent, Why,
 };
 use crate::id::{ClientOrderId, ExecId, InstrumentId, Symbol, Tag, Text, VenueId};
 use crate::mock::{Exchange, Note, Plan, Target};
 use crate::model::{
-    Amend, Caps, Command, Instrument, InstrumentKind, Liquidity, Order, OrderKind, Px, Qty, Right,
-    Side, Stream, SubKey, Tif,
+    Amend, Caps, Command, Instrument, InstrumentKind, Liquidity, Margin, Order, OrderKind, Px, Qty,
+    Right, Side, Stream, SubKey, Tif, Value,
 };
 
 pub const VENUE: VenueId = VenueId(1);
@@ -62,11 +62,11 @@ pub fn instruments() -> Vec<Instrument> {
             tick: Px::lit("0.5"),
             lot: Qty::lit("10"),
             min_qty: Qty::lit("10"),
-            multiplier: Fixed::lit("10"),
+            value: Value::Inverse(Fixed::lit("1")),
+            margin: Margin::Variation,
             base: sym("BTC"),
             quote: sym("USD"),
             settle: sym("BTC"),
-            inverse: true,
             expiry: None,
         },
         Instrument {
@@ -78,11 +78,11 @@ pub fn instruments() -> Vec<Instrument> {
             tick: Px::lit("0.0005"),
             lot: Qty::lit("0.1"),
             min_qty: Qty::lit("0.1"),
-            multiplier: Fixed::lit("1"),
+            value: Value::Linear(Fixed::lit("1")),
+            margin: Margin::Premium,
             base: sym("BTC"),
             quote: sym("BTC"),
             settle: sym("BTC"),
-            inverse: false,
             expiry: Some(Time::from_unix_ns(1_801_382_400_000_000_000)),
         },
     ]
@@ -672,6 +672,42 @@ fn levels(ls: &[Level]) -> String {
     })
 }
 
+fn account(a: &AccountEvent) -> String {
+    match a {
+        AccountEvent::Funding {
+            id,
+            instrument,
+            amount,
+            asset,
+            ..
+        } => format!("funding {id} {instrument} {} {asset}", num(*amount)),
+        AccountEvent::Settlement {
+            id, asset, prices, ..
+        } => {
+            let mut s = format!("settlement {id} {asset}");
+            for (i, p) in prices {
+                let _ = write!(s, " {i}@{}", num(*p));
+            }
+            s
+        }
+        AccountEvent::Delivery {
+            id,
+            instrument,
+            px,
+            fee,
+            fee_asset,
+            ..
+        } => format!(
+            "delivery {id} {instrument} @ {} fee {} {fee_asset}",
+            num(*px),
+            num(*fee)
+        ),
+        AccountEvent::Transfer {
+            id, asset, amount, ..
+        } => format!("transfer {id} {} {asset}", num(*amount)),
+    }
+}
+
 fn side(q: Option<(Px, Qty)>) -> String {
     q.map_or("-".to_owned(), |(p, q)| format!("{}x{}", num(p), num(q)))
 }
@@ -688,7 +724,21 @@ impl Names {
                 SessionEvent::Ready { .. } => "ready".to_owned(),
             },
             Event::Report(r) => self.report(r),
-            Event::Instrument(i) => format!("instrument {}", i.id),
+            Event::Instrument(i) => format!(
+                "instrument {} {} {} lot {} settle {}",
+                i.id,
+                match i.value {
+                    Value::Linear(k) => format!("linear {}", num(k)),
+                    Value::Inverse(k) => format!("inverse {}", num(k)),
+                },
+                match i.margin {
+                    Margin::Premium => "premium",
+                    Margin::Variation => "variation",
+                },
+                num(i.lot),
+                i.settle
+            ),
+            Event::Account(a) => account(a),
         }
     }
 

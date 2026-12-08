@@ -1,7 +1,7 @@
 use std::fmt;
 
 use bin_prot::BinIo;
-use fixed::Fixed;
+use fixed::{Fixed, Rounding};
 use time_ns::Time;
 
 use crate::id::{ClientOrderId, InstrumentId, Symbol};
@@ -71,17 +71,39 @@ pub enum InstrumentKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Value {
+    Linear(Amount),
+    Inverse(Amount),
+}
+
+impl Value {
+    pub fn value(self, qty: Qty, px: Px) -> Option<Amount> {
+        let r = Rounding::Bankers;
+        match self {
+            Value::Linear(k) => qty.mul::<9, 9>(k, r)?.mul(px, r),
+            Value::Inverse(k) => qty.mul::<9, 9>(k, r)?.div::<9, 9>(px, r)?.checked_neg(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Margin {
+    Premium,
+    Variation,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Instrument {
     pub id: InstrumentId,
     pub kind: InstrumentKind,
     pub tick: Px,
     pub lot: Qty,
     pub min_qty: Qty,
-    pub multiplier: Amount,
+    pub value: Value,
+    pub margin: Margin,
     pub base: Symbol,
     pub quote: Symbol,
     pub settle: Symbol,
-    pub inverse: bool,
     pub expiry: Option<Time>,
 }
 

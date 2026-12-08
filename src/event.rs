@@ -2,7 +2,7 @@ use std::fmt;
 
 use time_ns::Time;
 
-use crate::id::{ClientOrderId, ExecId, InstrumentId, Symbol, TradeId, VenueOrderId};
+use crate::id::{ClientOrderId, ExecId, InstrumentId, Symbol, Text, TradeId, VenueOrderId};
 use crate::model::{Amount, Instrument, Liquidity, OrderKind, Px, Qty, Side, SubKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +27,38 @@ pub enum Event {
     Session(SessionEvent),
     Report(Report),
     Instrument(Instrument),
+    Account(AccountEvent),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountEvent {
+    Funding {
+        id: Text,
+        instrument: InstrumentId,
+        amount: Amount,
+        asset: Symbol,
+        ts: Ts,
+    },
+    Settlement {
+        id: Text,
+        asset: Symbol,
+        prices: Vec<(InstrumentId, Px)>,
+        ts: Ts,
+    },
+    Delivery {
+        id: Text,
+        instrument: InstrumentId,
+        px: Px,
+        fee: Amount,
+        fee_asset: Symbol,
+        ts: Ts,
+    },
+    Transfer {
+        id: Text,
+        asset: Symbol,
+        amount: Amount,
+        ts: Ts,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

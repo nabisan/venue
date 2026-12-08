@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "venue"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async_kernel",
  "bin_prot",

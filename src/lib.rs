@@ -18,13 +18,13 @@ pub mod suite;
 
 pub use adapter::{Adapter, Frame, Frames, InputRef, Link, Out, replay};
 pub use event::{
-    Deny, Event, Fault, Fill, Level, MarketEvent, Open, OrderEvent, Reject, Report, SessionEvent,
-    Ts, Why,
+    AccountEvent, Deny, Event, Fault, Fill, Level, MarketEvent, Open, OrderEvent, Reject, Report,
+    SessionEvent, Ts, Why,
 };
 pub use id::{
     ClientOrderId, ExecId, InstrumentId, Symbol, Tag, Text, TradeId, VenueId, VenueOrderId,
 };
 pub use model::{
     Address, Amend, Amount, Caps, Command, Flags, Instrument, InstrumentKind, Kinds, Liquidity,
-    Order, OrderKind, Px, Qty, Right, Side, Stream, SubKey, Tif,
+    Margin, Order, OrderKind, Px, Qty, Right, Side, Stream, SubKey, Tif, Value,
 };
