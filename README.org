@@ -1,54 +1,12 @@
 #+OPTIONS: ^:nil
 
-venue: the common model for trading venues and the contract every adapter
-implements. An adapter is a pure state machine: commands, frames and link
-changes per channel, request replies and ticks in; frames to send on a
-channel, requests, events and a deadline out. It owns no socket and reads no
-clock. shell::run keeps one persistent_connection per channel the adapter
-names, hands each request to a Fetch, and taps every input as an InputRef, so
-a recorded session replays to identical frames, requests and events.
+venue: Common venue model and the adapter contract.
 
-Order rules live in one place, orders::Orders. Adapters translate wire
-messages into Facts; the table decides Accepted, Rejected, Unknown, Filled,
-Amended, Canceled and Expired, dedups fills by exec id, accepts late fills,
-synthesizes Accepted when a fill beats the ack, turns unanswered orders
-Unknown and settles them only on venue evidence. Reconcile adopts our orders
-after a restart by label ("<tag><sep><coid>", sep from Caps), reports foreign orders and fill
-gaps, and never invents fills. Requests the venue cannot take are Denied
-before the wire. Price and quantity are Fixed<9>; more decimals is a fault.
-
-Command::Snapshot reads the account whole: every position and every asset's
-settled cash and unsettled P&L, in one Report::Snapshot. It is answered only
-while ready, dropped with the link, and numbered upward for the life of the
-adapter.
+Adapters are sans-IO state machines: commands, frames, replies and ticks in;
+frames, requests, events and a deadline out. shell::run owns the sockets and
+taps every input for exact replay.
 
 Architectures: x86_64, arm64.
-
-#+begin_src rust
-impl Adapter for Deribit {
-    fn caps(&self) -> Caps { CAPS }
-    fn channels(&self) -> &[Chan] { &[Chan(0)] }
-    fn command(&mut self, now: Time, cmd: Command, out: &mut Out) { .. }
-    fn frame(&mut self, now: Time, chan: Chan, f: Frame<'_>, out: &mut Out) { .. }
-    fn link(&mut self, now: Time, chan: Chan, link: &Link, out: &mut Out) { .. }
-    fn reply(&mut self, now: Time, id: u64, reply: Reply<'_>, out: &mut Out) { .. }
-    fn tick(&mut self, now: Time, out: &mut Out) { .. }
-    fn deadline(&self) -> Option<Time> { .. }
-}
-
-let links = Links { connect: |chan| connect(chan), fetch: NoFetch, retry: Span::seconds(1) };
-let adapter = shell::run(h, Deribit::new(..), links, commands, events,
-                         |i| journal.write(i)).await;
-#+end_src
-
-Feature suite adds mock::Exchange, a venue in common terms with fault knobs
-(nack, silent, lost, venue cancel, expiry, silent close, late and duplicate
-fills, overfill, cancel on disconnect, book gaps, a mute link), and
-suite::run_all, which drives an adapter through 25 scenarios on virtual time
-via a per-adapter Sim that speaks the venue's wire and answers its requests. Each scenario must match
-its transcript, run twice identically, keep the order invariants after every
-step, and replay from its journal. tests/line is a reference adapter over a
-small text protocol.
 
 #+begin_src sh
 make check
