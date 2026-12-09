@@ -22,6 +22,10 @@ pub enum Kind {
 pub trait Conn: Closable {
     fn recv(&self, buf: Vec<u8>) -> impl Future<Output = (Vec<u8>, Option<Kind>)> + 'static;
     fn send(&self, f: Frame<'_>) -> impl Future<Output = Result<(), String>>;
+
+    fn why(&self) -> Option<String> {
+        None
+    }
 }
 
 pub trait Fetch: 'static {
@@ -95,7 +99,8 @@ async fn channel<C: Conn>(
                 }
                 Some((b, None)) => {
                     spare.borrow_mut().push(b);
-                    let _ = tx.write(Msg::Down(chan, generation, "closed by peer".to_owned()));
+                    let why = conn.why().unwrap_or_else(|| "closed by peer".to_owned());
+                    let _ = tx.write(Msg::Down(chan, generation, why));
                     break;
                 }
                 None => {

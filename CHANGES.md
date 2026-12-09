@@ -1,5 +1,9 @@
 ## Unreleased
 
+- `shell::Conn::why()`, default `None`: why the peer ended the connection
+  (a close code and reason, or the transport error). The shell puts it in
+  `Link::Down` instead of "closed by peer" when the connection gives one.
+
 ## Release v0.3.0
 
 - `Value::price(qty, amount)`, the inverse of `Value::value`: the price at
