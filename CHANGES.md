@@ -1,4 +1,4 @@
-## Unreleased
+## Release v0.3.1
 
 - `shell::Conn::why()`, default `None`: why the peer ended the connection
   (a close code and reason, or the transport error). The shell puts it in
