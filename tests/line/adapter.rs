@@ -21,6 +21,8 @@ pub(crate) const CAPS: Caps = Caps {
         market: true,
         ioc: true,
         fok: true,
+        stop: false,
+        trail: false,
     },
     flags: Flags {
         post_only: true,
@@ -244,6 +246,9 @@ impl Line {
             match o.kind {
                 OrderKind::Limit(px) => write!(b, "{px}"),
                 OrderKind::Market => b.write_str("mkt"),
+                OrderKind::Stop { .. } | OrderKind::Trail { .. } => {
+                    unreachable!("denied by the caps")
+                }
             }
             .expect("String write");
             let tif = match o.tif {

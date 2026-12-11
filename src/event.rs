@@ -106,6 +106,11 @@ pub enum OrderEvent {
         reason: Reject,
         ts: Ts,
     },
+    Triggered {
+        coid: ClientOrderId,
+        trigger: Px,
+        ts: Ts,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

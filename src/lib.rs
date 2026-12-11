@@ -28,6 +28,6 @@ pub use id::{
     ClientOrderId, ExecId, InstrumentId, Sep, Symbol, Tag, Text, TradeId, VenueId, VenueOrderId,
 };
 pub use model::{
-    Address, Amend, Amount, Caps, Command, Flags, Instrument, InstrumentKind, Kinds, Liquidity,
-    Margin, Order, OrderKind, Px, Qty, Right, Side, Stream, SubKey, Tif, Value,
+    Address, Amend, Amount, Basis, Caps, Command, Flags, Gap, Instrument, InstrumentKind, Kinds,
+    Liquidity, Margin, Order, OrderKind, Px, Qty, Right, Side, Stream, SubKey, Then, Tif, Value,
 };

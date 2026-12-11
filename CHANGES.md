@@ -1,3 +1,34 @@
+## Release v0.4.0
+
+- `OrderKind::Stop { trigger, on, then }`: held by the venue until the price
+  named by `on` (`Basis::Last`, `Mark` or `Index`) reaches `trigger`. It then
+  runs as a market order (`Then::Market`) or as a limit order `d` past the
+  trigger (`Then::Within(d)`: a sell at `trigger - d`, a buy at
+  `trigger + d`).
+- `OrderKind::Trail { gap, step, on, then }`: a stop whose trigger follows
+  the price at `Gap::Amount(px)` or `Gap::Fraction(f)`, moving in steps of
+  `step`.
+- `OrderEvent::Triggered { coid, trigger, ts }`, once, when a stop or trail
+  fires. The order stays live under its coid. `orders::Fact::Triggered`
+  emits it, and the entry's kind becomes the limit or market order it runs
+  as (`OrderKind::fired`). `OrderKind::amended(px)` is the kind after an
+  amend to `px`.
+- `Kinds.stop` and `Kinds.trail`. Without the cap a submit is
+  `Deny::Unsupported`.
+- Submit checks, all `Deny::BadPx`: a trigger, a `Within` distance, an
+  `Amount` gap and a step must be on the tick; a gap must be positive and a
+  fraction below 1; a distance and a step must not be negative; `post_only`
+  with a stop or trail is refused.
+- `Command::Amend` on a stop that has not fired: `px` is the new trigger. On
+  a trail that has not fired: quantity only, and a `px` is
+  `Deny::Unsupported`. `OrderEvent::Amended.px` of a held stop is its
+  trigger.
+- Suite: scenarios for an adapter without the caps, and the checker knows
+  `Triggered`. `mock::Exchange` does not hold stops.
+- The new `OrderKind` variants come after `Limit` and `Market`, so the bytes
+  of earlier commands are unchanged. The `Command` and `InputRef` shape
+  digests change; older journals are refused.
+
 ## Release v0.3.1
 
 - `shell::Conn::why()`, default `None`: why the peer ended the connection

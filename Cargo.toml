@@ -1,6 +1,6 @@
 [package]
 name = "venue"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -24,6 +24,10 @@ name = "line"
 harness = false
 required-features = ["suite"]
 
+[[test]]
+name = "stops"
+harness = false
+
 [lints.rust]
 unsafe_code = "deny"
 missing_debug_implementations = "warn"
@@ -34,3 +38,4 @@ pedantic = { level = "warn", priority = -1 }
 must_use_candidate = "allow"
 missing_panics_doc = "allow"
 missing_errors_doc = "allow"
+struct_excessive_bools = "allow"

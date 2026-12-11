@@ -79,7 +79,7 @@ fn fill_line(b: &mut String, t: &Trade, px: &str) {
 fn open_line(b: &mut String, r: u64, o: &Resting) {
     let px = match o.kind {
         OrderKind::Limit(p) => p,
-        OrderKind::Market => Px::default(),
+        OrderKind::Market | OrderKind::Stop { .. } | OrderKind::Trail { .. } => Px::default(),
     };
     write!(
         b,
@@ -150,7 +150,9 @@ impl Sim for LineSim {
                 reply(out, req.parse().expect("req"), x, |b, o| {
                     let px = match o.kind {
                         OrderKind::Limit(p) => p,
-                        OrderKind::Market => Px::default(),
+                        OrderKind::Market | OrderKind::Stop { .. } | OrderKind::Trail { .. } => {
+                            Px::default()
+                        }
                     };
                     write!(b, "amended {req} {} {px} {}", o.voi, o.qty).expect("String write");
                 });

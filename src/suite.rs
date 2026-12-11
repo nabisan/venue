@@ -14,8 +14,8 @@ use crate::event::{
 use crate::id::{ClientOrderId, ExecId, InstrumentId, Sep, Symbol, Tag, Text, VenueId};
 use crate::mock::{Exchange, Note, Plan, Target};
 use crate::model::{
-    Amend, Caps, Command, Instrument, InstrumentKind, Liquidity, Margin, Order, OrderKind, Px, Qty,
-    Right, Side, Stream, SubKey, Tif, Value,
+    Amend, Basis, Caps, Command, Gap, Instrument, InstrumentKind, Liquidity, Margin, Order,
+    OrderKind, Px, Qty, Right, Side, Stream, SubKey, Then, Tif, Value,
 };
 
 pub const VENUE: VenueId = VenueId(1);
@@ -235,6 +235,21 @@ fn cancel_all_ok(c: Caps) -> bool {
     c.cancel_all
 }
 
+fn no_stops(c: Caps) -> bool {
+    !c.kinds.stop
+}
+
+fn no_trails(c: Caps) -> bool {
+    !c.kinds.trail
+}
+
+fn held(coid: u64, kind: OrderKind) -> Step {
+    Step::Cmd(Command::Submit(Order {
+        kind,
+        ..order(coid, Side::Sell, "100", "10")
+    }))
+}
+
 const BOOK: Stream = Stream::Book { depth: 10 };
 
 fn fills() -> Vec<Scenario> {
@@ -423,6 +438,60 @@ fn checks() -> Vec<Scenario> {
     ]
 }
 
+fn stops() -> Vec<Scenario> {
+    use Step::Connect;
+    vec![
+        sc(
+            "stop without the cap",
+            no_stops,
+            vec![
+                Connect,
+                held(
+                    1,
+                    OrderKind::Stop {
+                        trigger: Px::lit("95"),
+                        on: Basis::Last,
+                        then: Then::Within(Px::lit("0.5")),
+                    },
+                ),
+                held(
+                    2,
+                    OrderKind::Stop {
+                        trigger: Px::lit("95"),
+                        on: Basis::Mark,
+                        then: Then::Market,
+                    },
+                ),
+            ],
+        ),
+        sc(
+            "trail without the cap",
+            no_trails,
+            vec![
+                Connect,
+                held(
+                    1,
+                    OrderKind::Trail {
+                        gap: Gap::Fraction(Fixed::lit("0.05")),
+                        step: Px::lit("0"),
+                        on: Basis::Last,
+                        then: Then::Within(Px::lit("0.5")),
+                    },
+                ),
+                held(
+                    2,
+                    OrderKind::Trail {
+                        gap: Gap::Amount(Px::lit("5")),
+                        step: Px::lit("1"),
+                        on: Basis::Index,
+                        then: Then::Market,
+                    },
+                ),
+            ],
+        ),
+    ]
+}
+
 fn sessions() -> Vec<Scenario> {
     use Step::{
         Advance, CancelOnDisconnect, Connect, Disconnect, Fill, Foreign, Forget, Mute, Restart,
@@ -580,6 +649,7 @@ pub fn scenarios() -> Vec<Scenario> {
     let mut v = fills();
     v.extend(modifies());
     v.extend(checks());
+    v.extend(stops());
     v.extend(sessions());
     v.extend(market());
     v.extend(snapshots());
@@ -638,6 +708,52 @@ fn stream(s: Stream) -> &'static str {
     }
 }
 
+fn basis(b: Basis) -> &'static str {
+    match b {
+        Basis::Last => "",
+        Basis::Mark => " on mark",
+        Basis::Index => " on index",
+    }
+}
+
+fn then(t: Then) -> String {
+    match t {
+        Then::Market => "then market".to_owned(),
+        Then::Within(d) => format!("then within {}", num(d)),
+    }
+}
+
+fn gap(g: Gap) -> String {
+    match g {
+        Gap::Amount(a) => num(a),
+        Gap::Fraction(f) => format!("{} %", num(f * 100)),
+    }
+}
+
+fn kind(k: OrderKind) -> String {
+    match k {
+        OrderKind::Limit(px) => num(px),
+        OrderKind::Market => "market".to_owned(),
+        OrderKind::Stop {
+            trigger,
+            on,
+            then: t,
+        } => format!("stop {}{} {}", num(trigger), basis(on), then(t)),
+        OrderKind::Trail {
+            gap: g,
+            step,
+            on,
+            then: t,
+        } => format!(
+            "trail {} step {}{} {}",
+            gap(g),
+            num(step),
+            basis(on),
+            then(t)
+        ),
+    }
+}
+
 impl fmt::Display for Cmd<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
@@ -652,7 +768,9 @@ impl fmt::Display for Cmd<'_> {
                 )?;
                 match o.kind {
                     OrderKind::Limit(px) => write!(f, " @ {}", num(px))?,
-                    OrderKind::Market => f.write_str(" market")?,
+                    k @ (OrderKind::Market | OrderKind::Stop { .. } | OrderKind::Trail { .. }) => {
+                        write!(f, " {}", kind(k))?;
+                    }
                 }
                 if o.tif != Tif::Gtc {
                     write!(f, " {:?}", o.tif)?;
@@ -826,6 +944,9 @@ impl Names {
             } => {
                 format!("cancel-rejected {coid} {}", reason(r))
             }
+            OrderEvent::Triggered { coid, trigger, .. } => {
+                format!("triggered {coid} @ {}", num(*trigger))
+            }
         }
     }
 
@@ -881,10 +1002,7 @@ impl Names {
                 self.get('v', o.voi.0),
                 o.side,
                 num(o.qty),
-                match o.kind {
-                    OrderKind::Limit(p) => num(p),
-                    OrderKind::Market => "market".to_owned(),
-                },
+                kind(o.kind),
                 num(o.filled)
             ),
             Report::ForeignFill(f) => format!(
@@ -929,6 +1047,7 @@ struct Track {
     qty: Qty,
     accepted: bool,
     done: bool,
+    held: bool,
     filled: Qty,
 }
 
@@ -946,6 +1065,7 @@ impl Check {
                 qty: o.qty,
                 accepted: false,
                 done: false,
+                held: o.kind.held(),
                 filled: Qty::default(),
             });
         }
@@ -962,6 +1082,7 @@ impl Check {
                         qty: o.qty,
                         accepted: true,
                         done: false,
+                        held: o.kind.held(),
                         filled: o.filled,
                     },
                 );
@@ -992,7 +1113,8 @@ impl Check {
             | OrderEvent::Filled { coid, .. }
             | OrderEvent::Amended { coid, .. }
             | OrderEvent::Canceled { coid, .. }
-            | OrderEvent::Expired { coid, .. } => *coid,
+            | OrderEvent::Expired { coid, .. }
+            | OrderEvent::Triggered { coid, .. } => *coid,
         };
         let t = self
             .orders
@@ -1039,6 +1161,12 @@ impl Check {
                     return bad("closed while not working");
                 }
                 t.done = true;
+            }
+            OrderEvent::Triggered { .. } => {
+                if !t.accepted || t.done || !t.held {
+                    return bad("triggered while not held");
+                }
+                t.held = false;
             }
             OrderEvent::Unknown { .. }
             | OrderEvent::AmendRejected { .. }
@@ -1585,6 +1713,32 @@ const EXPECT: &[(&str, &str)] = &[
   rejected c5 denied UnknownInstrument
 > submit c6 buy BTC-PERP 10 market post-only
   rejected c6 denied BadPx
+",
+    ),
+    (
+        "stop without the cap",
+        "\
+> connect
+  up
+  syncing
+  ready
+> submit c1 sell BTC-PERP 10 stop 95 then within 0.5
+  rejected c1 denied Unsupported
+> submit c2 sell BTC-PERP 10 stop 95 on mark then market
+  rejected c2 denied Unsupported
+",
+    ),
+    (
+        "trail without the cap",
+        "\
+> connect
+  up
+  syncing
+  ready
+> submit c1 sell BTC-PERP 10 trail 5 % step 0 then within 0.5
+  rejected c1 denied Unsupported
+> submit c2 sell BTC-PERP 10 trail 5 step 1 on index then market
+  rejected c2 denied Unsupported
 ",
     ),
     (

@@ -49,6 +49,8 @@ const CAPS: Caps = Caps {
         market: true,
         ioc: true,
         fok: true,
+        stop: false,
+        trail: false,
     },
     flags: Flags {
         post_only: true,
@@ -275,7 +277,7 @@ fn input_round_trip() {
     }
     assert_eq!(
         bin_prot::digest::<InputRef<'_>>().to_string(),
-        "56a76b6aee1bc79e9ed397980ab80352"
+        "afcadb45403a2fd3f9d64ffdd1764754"
     );
 }
 

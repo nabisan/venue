@@ -6,7 +6,7 @@ use crate::adapter::Out;
 use crate::budget::{Budget, Class};
 use crate::event::{Deny, Event, Fault, Fill, Open, OrderEvent, Reject, Report, Ts, Why};
 use crate::id::{ClientOrderId, ExecId, VenueOrderId};
-use crate::model::{Address, Amend, Caps, Instrument, Order, OrderKind, Px, Qty, Tif};
+use crate::model::{Address, Amend, Caps, Gap, Instrument, Order, OrderKind, Px, Qty, Then, Tif};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -75,6 +75,12 @@ pub enum Fact {
         code: i64,
         text: String,
     },
+    Triggered {
+        coid: Option<ClientOrderId>,
+        voi: Option<VenueOrderId>,
+        trigger: Px,
+        venue_ts: Option<Time>,
+    },
 }
 
 #[derive(Debug)]
@@ -138,8 +144,13 @@ fn check(o: &Order, caps: Caps, inst: Option<&Instrument>) -> Option<Deny> {
     let Some(inst) = inst.filter(|i| i.id == o.instrument) else {
         return Some(Deny::UnknownInstrument);
     };
-    let market = o.kind == OrderKind::Market;
-    let unsupported = (market && !caps.kinds.market)
+    let kind = match o.kind {
+        OrderKind::Limit(_) => true,
+        OrderKind::Market => caps.kinds.market,
+        OrderKind::Stop { .. } => caps.kinds.stop,
+        OrderKind::Trail { .. } => caps.kinds.trail,
+    };
+    let unsupported = !kind
         || (o.tif == Tif::Ioc && !caps.kinds.ioc)
         || (o.tif == Tif::Fok && !caps.kinds.fok)
         || (o.post_only && !caps.flags.post_only)
@@ -147,15 +158,41 @@ fn check(o: &Order, caps: Caps, inst: Option<&Instrument>) -> Option<Deny> {
     if unsupported {
         return Some(Deny::Unsupported);
     }
-    if market && o.post_only {
-        return Some(Deny::BadPx);
-    }
-    if let OrderKind::Limit(px) = o.kind
-        && !px.is_multiple_of(inst.tick)
-    {
+    if !px_ok(o, inst.tick) {
         return Some(Deny::BadPx);
     }
     (!qty_ok(o.qty, inst)).then_some(Deny::BadQty)
+}
+
+const ONE: Px = Px::lit("1");
+
+fn px_ok(o: &Order, tick: Px) -> bool {
+    let ticks = |p: Px| p.is_multiple_of(tick);
+    let after = |t: Then| match t {
+        Then::Market => true,
+        Then::Within(d) => ticks(d) && !d.is_negative(),
+    };
+    match o.kind {
+        OrderKind::Limit(px) => ticks(px),
+        OrderKind::Market => !o.post_only,
+        OrderKind::Stop {
+            trigger,
+            on: _,
+            then,
+        } => !o.post_only && ticks(trigger) && after(then),
+        OrderKind::Trail {
+            gap,
+            step,
+            on: _,
+            then,
+        } => {
+            let gap = match gap {
+                Gap::Amount(g) => g.is_positive() && ticks(g),
+                Gap::Fraction(f) => f.is_positive() && f < ONE,
+            };
+            !o.post_only && gap && ticks(step) && !step.is_negative() && after(then)
+        }
+    }
 }
 
 fn qty_ok(q: Qty, inst: &Instrument) -> bool {
@@ -273,8 +310,11 @@ impl Orders {
                 return Err(Deny::Unsupported);
             }
             let inst = g.instrument.ok_or(Deny::UnknownInstrument)?;
-            let OrderKind::Limit(old) = e.order.kind else {
-                return Err(Deny::BadPx);
+            let old = match e.order.kind {
+                OrderKind::Limit(p) | OrderKind::Stop { trigger: p, .. } => Some(p),
+                OrderKind::Market => return Err(Deny::BadPx),
+                OrderKind::Trail { .. } if px.is_some() => return Err(Deny::Unsupported),
+                OrderKind::Trail { .. } => None,
             };
             if px.is_some_and(|p| !p.is_multiple_of(inst.tick)) {
                 return Err(Deny::BadPx);
@@ -282,7 +322,7 @@ impl Orders {
             if qty.is_some_and(|q| !qty_ok(q, inst) || q <= e.filled) {
                 return Err(Deny::BadQty);
             }
-            if px.unwrap_or(old) == old && qty.unwrap_or(e.order.qty) == e.order.qty {
+            if px.is_none_or(|p| Some(p) == old) && qty.unwrap_or(e.order.qty) == e.order.qty {
                 return Err(Deny::NoChange);
             }
             if !g.budget.take(now, Class::Order) {
@@ -468,7 +508,50 @@ impl Orders {
                     now,
                 );
             }
+            Fact::Triggered {
+                coid,
+                voi,
+                trigger,
+                venue_ts,
+            } => self.triggered(coid, voi, trigger, ts(now, venue_ts), out),
         }
+    }
+
+    fn triggered(
+        &mut self,
+        coid: Option<ClientOrderId>,
+        voi: Option<VenueOrderId>,
+        trigger: Px,
+        ts: Ts,
+        out: &mut Out,
+    ) {
+        let Some(c) = self.resolve(coid, voi) else {
+            self.stats.stray += 1;
+            return;
+        };
+        let mut e = self.entry(c);
+        if e.state == State::Done || !e.order.kind.held() {
+            self.stats.ignored += 1;
+            return;
+        }
+        if !self.bind(&mut e, voi, out) {
+            return;
+        }
+        let Some(kind) = e.order.kind.fired(e.order.side, trigger) else {
+            fault(Fault::Protocol("trigger out of range"), out);
+            return;
+        };
+        accept(&mut e, ts.recv, ts.venue, out);
+        e.order.kind = kind;
+        self.store(e);
+        emit(
+            out,
+            OrderEvent::Triggered {
+                coid: c,
+                trigger,
+                ts,
+            },
+        );
     }
 
     fn ack(
@@ -532,7 +615,7 @@ impl Orders {
             return;
         }
         accept(&mut e, ts.recv, ts.venue, out);
-        e.order.kind = OrderKind::Limit(px);
+        e.order.kind = e.order.kind.amended(px);
         e.order.qty = qty;
         if e.leaves().is_zero() {
             e.state = State::Done;
@@ -699,7 +782,11 @@ impl Orders {
                 }));
             }
             let changed = o.kind != e.order.kind || o.qty != e.order.qty;
-            if let (true, OrderKind::Limit(px)) = (changed, o.kind) {
+            let px = match o.kind {
+                OrderKind::Limit(p) | OrderKind::Stop { trigger: p, .. } => Some(p),
+                OrderKind::Market | OrderKind::Trail { .. } => None,
+            };
+            if let (true, Some(px)) = (changed, px) {
                 e.order.kind = o.kind;
                 e.order.qty = o.qty;
                 emit(

@@ -26,9 +26,73 @@ impl fmt::Display for Side {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BinIo)]
+pub enum Basis {
+    Last,
+    Mark,
+    Index,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BinIo)]
+pub enum Then {
+    Market,
+    Within(Px),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BinIo)]
+pub enum Gap {
+    Amount(Px),
+    Fraction(Fixed<9>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BinIo)]
 pub enum OrderKind {
     Limit(Px),
     Market,
+    Stop {
+        trigger: Px,
+        on: Basis,
+        then: Then,
+    },
+    Trail {
+        gap: Gap,
+        step: Px,
+        on: Basis,
+        then: Then,
+    },
+}
+
+impl OrderKind {
+    pub const fn held(self) -> bool {
+        match self {
+            OrderKind::Limit(_) | OrderKind::Market => false,
+            OrderKind::Stop { .. } | OrderKind::Trail { .. } => true,
+        }
+    }
+
+    #[must_use]
+    pub const fn amended(self, px: Px) -> OrderKind {
+        match self {
+            OrderKind::Limit(_) | OrderKind::Market => OrderKind::Limit(px),
+            OrderKind::Stop { on, then, .. } => OrderKind::Stop {
+                trigger: px,
+                on,
+                then,
+            },
+            OrderKind::Trail { .. } => self,
+        }
+    }
+
+    pub fn fired(self, side: Side, trigger: Px) -> Option<OrderKind> {
+        let then = match self {
+            OrderKind::Limit(_) | OrderKind::Market => return None,
+            OrderKind::Stop { then, .. } | OrderKind::Trail { then, .. } => then,
+        };
+        match (then, side) {
+            (Then::Market, _) => Some(OrderKind::Market),
+            (Then::Within(d), Side::Sell) => trigger.checked_sub(d).map(OrderKind::Limit),
+            (Then::Within(d), Side::Buy) => trigger.checked_add(d).map(OrderKind::Limit),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BinIo)]
@@ -156,6 +220,8 @@ pub struct Kinds {
     pub market: bool,
     pub ioc: bool,
     pub fok: bool,
+    pub stop: bool,
+    pub trail: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
